@@ -2,6 +2,8 @@ import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mc
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 
+import { checkDb, pool } from "./db.js";
+
 const docs: Record<string, string> = {
   "plan.md": "Q1 plan: ship MCP server, write tests, deploy.",
   "report.pdf": "Quarterly report: revenue grew 12%.",
@@ -132,5 +134,7 @@ server.registerPrompt(
 );
 
 const transport = new StdioServerTransport();
+await checkDb();
 await server.connect(transport);
+await pool.end();
 console.error("docs-server running on stdio");
