@@ -2,7 +2,6 @@ import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mc
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 
-// "База даних" у пам'яті — така ж ідея, як у курсі Anthropic (документ-сервер)
 const docs: Record<string, string> = {
   "plan.md": "Q1 plan: ship MCP server, write tests, deploy.",
   "report.pdf": "Quarterly report: revenue grew 12%.",
@@ -11,9 +10,6 @@ const docs: Record<string, string> = {
 
 const server = new McpServer({ name: "docs-server", version: "0.1.0" });
 
-// ─────────────────────────────────────────────
-// 1. TOOLS — дії, які модель викликає сама
-// ─────────────────────────────────────────────
 server.registerTool(
   "read_doc_contents",
   {
@@ -73,10 +69,6 @@ server.registerTool(
   }
 );
 
-// ─────────────────────────────────────────────
-// 2. RESOURCES — дані, які додаток (клієнт) читає сам
-// ─────────────────────────────────────────────
-// Статичний resource: фіксований URI
 server.registerResource(
   "doc-list",
   "docs://documents",
@@ -86,7 +78,6 @@ server.registerResource(
   }),
 );
 
-// Шаблонний resource: URI з параметром
 server.registerResource(
   "doc",
   new ResourceTemplate("docs://documents/{doc_id}", { list: undefined }),
@@ -96,9 +87,6 @@ server.registerResource(
   }),
 );
 
-// ─────────────────────────────────────────────
-// 3. PROMPTS — готові шаблони, які обирає користувач
-// ─────────────────────────────────────────────
 server.registerPrompt(
   "format",
   {
@@ -143,11 +131,6 @@ server.registerPrompt(
   }),
 );
 
-// ─────────────────────────────────────────────
-// Транспорт: stdio (клієнт запускає сервер як дочірній процес)
-// ВАЖЛИВО: у stdio-сервері НЕ пиши console.log — stdout зайнятий протоколом.
-// Для логів використовуй console.error.
-// ─────────────────────────────────────────────
 const transport = new StdioServerTransport();
 await server.connect(transport);
 console.error("docs-server running on stdio");

@@ -15,37 +15,24 @@ export class MCPClient {
     await this.client.connect(this.transport);
   }
 
-  // Приклад — зроблено за тебе
   async listTools() {
     const result = await this.client.listTools();
     return result.tools;
   }
 
-  // TODO 1: callTool(name: string, args: Record<string, unknown>)
-  //   підказка: this.client.callTool({ name, arguments: args })
-
   async callTool(name: string, args: Record<string, unknown>) {
     return await this.client.callTool({name, arguments: args}) as CallToolResult;
   }
-
-  // TODO 2: listPrompts() — аналогічно listTools, поле .prompts
 
   async listPrompts() {
     const result = await this.client.listPrompts();
     return result.prompts;
   }
 
-  // TODO 3: getPrompt(name: string, args: Record<string, string>)
-  //   підказка: this.client.getPrompt({ name, arguments: args }), повертай .messages
-
   async getPrompt(name: string, args: Record<string, string>) {
     const result = await this.client.getPrompt({name, arguments: args});
     return result.messages;
   }
-
-  // TODO 4: readResource(uri: string)
-  //   підказка: this.client.readResource({ uri }) → result.contents[0]
-  //   якщо mimeType === "application/json" → JSON.parse(text), інакше просто text
 
   async readResource(uri: string) {
     const result = await this.client.readResource({uri});

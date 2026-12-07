@@ -30,17 +30,13 @@ async function runAgent(messages: Anthropic.MessageParam[], tools: Anthropic.Too
 
     for (const block of response.content) {
       if (block.type === "tool_use") {
-        console.log('block.name', block.name);
-        console.log('block.input', block.input);
-        // 1. виклич mcp.callTool(...) з block.name і block.input
         const result = await mcp.callTool(block.name, block.input as Record<string, unknown>);
-        // 2. дістань текст із result.content (масив { type: "text", text })
-        // console.log('result.content', result.content);
+
         const text = result.content
           .filter(item => item.type === 'text')
           .map(item => item.text)
           .join("\n");
-        // 3. toolResults.push({ type: ..., tool_use_id: ..., content: ... })
+
         toolResults.push({
           type: "tool_result",
           tool_use_id: block.id,
@@ -80,9 +76,8 @@ async function main() {
   const messages: Anthropic.MessageParam[] = [];
 
   try {
-    // TODO 1: отримати список тулзів із MCP
     const toolsList = await mcp.listTools();
-    // TODO 2: перетворити їх на Anthropic.Tool[]
+
     const anthropicTools: Anthropic.Tool[] = toolsList.map(
       tool => (
         { name: tool.name,
@@ -107,7 +102,6 @@ async function main() {
 
       try{
         const reply = await runAgent(messages, anthropicTools, mcp);
-        console.log('reply', reply);
       }catch(error) {
         messages.splice(messagesLength)
         console.error('error', error);
