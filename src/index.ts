@@ -3,12 +3,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 
 import { checkDb, pool } from "./db.js";
-
-const docs: Record<string, string> = {
-  "plan.md": "Q1 plan: ship MCP server, write tests, deploy.",
-  "report.pdf": "Quarterly report: revenue grew 12%.",
-  "notes.txt": "Remember: tools = actions, resources = data, prompts = templates.",
-};
+import { getDocument, listDocumentIds, createDocument, updateDocument } from "./documents.js";
 
 const server = new McpServer({ name: "docs-server", version: "0.1.0" });
 
@@ -20,8 +15,8 @@ server.registerTool(
     inputSchema: { doc_id: z.string().describe("Document id, e.g. plan.md") },
   },
   async ({ doc_id }) => {
-    const content = docs[doc_id];
-    if (content === undefined) {
+    const content = await getDocument(doc_id);
+    if (content === null) {
       return { content: [{ type: "text", text: `Document ${doc_id} not found` }], isError: true };
     }
     return { content: [{ type: "text", text: content }] };
@@ -40,11 +35,12 @@ server.registerTool(
     },
   },
   async ({ doc_id, oldStr, newStr }) => {
-    const content = docs[doc_id];
-    if (content === undefined) {
+    const isUpdated = await updateDocument(doc_id, oldStr, newStr);
+
+    if (!isUpdated) {
       return { content: [{ type: "text", text: `Document ${doc_id} not found` }], isError: true };
     }
-    docs[doc_id] = content.replace(oldStr, newStr);
+
     return { content: [{ type: "text", text: `Updated ${doc_id}` }] };
   },
 );
@@ -61,11 +57,11 @@ server.registerTool(
   },
   async ({doc_id, content}) => {
 
-    if (Object.hasOwn(docs, doc_id)) {
+    const isCreated = await createDocument(doc_id, content);
+
+    if (!isCreated) {
       return { content: [{ type: "text", text: `Document ${doc_id} already exists` }], isError: true };
     }
-
-    docs[doc_id] = content;
 
     return { content: [{ type: "text", text: `Created ${doc_id}` }] };
   }
@@ -75,18 +71,22 @@ server.registerResource(
   "doc-list",
   "docs://documents",
   { title: "All documents", description: "List of document ids", mimeType: "application/json" },
-  async (uri) => ({
-    contents: [{ uri: uri.href, mimeType: "application/json", text: JSON.stringify(Object.keys(docs)) }],
-  }),
+  async (uri) => {
+    const ids = await listDocumentIds();
+
+    return {contents: [{ uri: uri.href, mimeType: "application/json", text: JSON.stringify(ids) }]}
+  },
 );
 
 server.registerResource(
   "doc",
   new ResourceTemplate("docs://documents/{doc_id}", { list: undefined }),
   { title: "Document", description: "Contents of a single document", mimeType: "text/plain" },
-  async (uri, { doc_id }) => ({
-    contents: [{ uri: uri.href, mimeType: "text/plain", text: docs[String(doc_id)] ?? "Not found" }],
-  }),
+  async (uri, { doc_id }) => {
+    const content = await getDocument(String(doc_id));
+    
+    return { contents: [{ uri: uri.href, mimeType: "text/plain", text: content ?? "Not found" }] };
+  },
 );
 
 server.registerPrompt(
@@ -136,5 +136,5 @@ server.registerPrompt(
 const transport = new StdioServerTransport();
 await checkDb();
 await server.connect(transport);
-await pool.end();
+// await pool.end();
 console.error("docs-server running on stdio");
