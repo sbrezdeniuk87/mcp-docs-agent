@@ -2,7 +2,7 @@ import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mc
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 
-import { checkDb, pool } from "./db.js";
+import { checkDb } from "./db.js";
 import { getDocument, listDocumentIds, createDocument, updateDocument } from "./documents.js";
 
 const server = new McpServer({ name: "docs-server", version: "0.1.0" });
@@ -30,18 +30,29 @@ server.registerTool(
     description: "Replace a string in a document with new text",
     inputSchema: {
       doc_id: z.string(),
-      oldStr: z.string().describe("Exact text to replace"),
+      oldStr: z.string().min(1).describe("Exact text to replace"),
       newStr: z.string().describe("Replacement text"),
     },
   },
   async ({ doc_id, oldStr, newStr }) => {
-    const isUpdated = await updateDocument(doc_id, oldStr, newStr);
+    const result = await updateDocument(doc_id, oldStr, newStr);
 
-    if (!isUpdated) {
-      return { content: [{ type: "text", text: `Document ${doc_id} not found` }], isError: true };
+    switch (result) {
+      case "updated":
+        return { content: [{ type: "text", text: `Updated ${doc_id}` }] };
+      case "document_not_found":
+        return { content: [{ type: "text", text: `Document ${doc_id} not found` }], isError: true };
+      case "text_not_found":
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Text not found in ${doc_id}. Read the document with read_doc_contents and pass the exact text as oldStr.`,
+            },
+          ],
+          isError: true,
+        };
     }
-
-    return { content: [{ type: "text", text: `Updated ${doc_id}` }] };
   },
 );
 
