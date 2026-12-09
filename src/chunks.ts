@@ -32,3 +32,32 @@ export async function replaceChunks(
     client.release();
   }
 }
+
+export interface ChunkMatch {
+  documentId: string;
+  chunkIndex: number;
+  content: string;
+  /** Cosine similarity: 1 = same meaning, ~0 = unrelated. */
+  score: number;
+}
+
+/**
+ * Returns the k chunks closest to `embedding` by cosine distance.
+ * ORDER BY <distance operator> LIMIT is the shape the HNSW index can serve;
+ * sorting by the computed score instead could force a full scan.
+ */
+export async function searchChunks(embedding: Embedding, k: number): Promise<ChunkMatch[]> {
+  const result = await pool.query<ChunkMatch>(
+    `SELECT document_id AS "documentId",
+            chunk_index AS "chunkIndex",
+            content,
+            1 - (embedding <=> $1::vector) AS score
+       FROM chunks
+      WHERE embedding IS NOT NULL
+      ORDER BY embedding <=> $1::vector
+      LIMIT $2`,
+    [JSON.stringify(embedding), k]
+  );
+
+  return result.rows;
+}

@@ -4,16 +4,22 @@ import { z } from "zod";
 
 import { checkDb } from "./db.js";
 import { getDocument, listDocumentIds, createDocument, updateDocument } from "./documents.js";
+import type { ChunkMatch } from "./chunks.js";
 import { createIndexer } from "./indexer.js";
 import { LocalEmbeddingProvider } from "./local-embedding-provider.js";
+import { createSearcher } from "./searcher.js";
 
 // Composition root: the only place that knows which embedding model is used.
 // all-MiniLM-L6-v2 truncates input at 256 tokens (~1000 chars of English),
 // so chunks stay well below that.
+// One provider instance for both: the model loads once, and queries are
+// embedded by the same model as the documents.
+const embeddingProvider = new LocalEmbeddingProvider();
 const indexer = createIndexer({
-  provider: new LocalEmbeddingProvider(),
+  provider: embeddingProvider,
   chunkOptions: { maxChars: 800, overlap: 100 },
 });
+const searcher = createSearcher({ provider: embeddingProvider });
 
 /**
  * Re-indexes a document after a write. The document itself is already saved
@@ -40,7 +46,41 @@ async function indexAllDocuments(): Promise<void> {
   }
 }
 
+function formatMatches(matches: ChunkMatch[]): string {
+  return matches
+    .map(
+      (m, i) =>
+        `[${i + 1}] ${m.documentId} (chunk ${m.chunkIndex}, score ${m.score.toFixed(2)})\n${m.content}`,
+    )
+    .join("\n\n---\n\n");
+}
+
 const server = new McpServer({ name: "docs-server", version: "0.1.0" });
+
+server.registerTool(
+  "search_docs",
+  {
+    title: "Search documents",
+    description:
+      "Semantic search over all documents: finds passages by meaning, not exact words. " +
+      "Use it when you don't know which document contains the answer. " +
+      "Returns the most relevant passages with their document id and a similarity score " +
+      "(higher is more relevant); use read_doc_contents to read a whole document.",
+    inputSchema: {
+      query: z.string().min(1).describe("What to look for, in natural language"),
+      k: z.number().int().min(1).max(20).default(5).describe("How many passages to return"),
+    },
+  },
+  async ({ query, k }) => {
+    const matches = await searcher.search(query, k);
+
+    if (matches.length === 0) {
+      return { content: [{ type: "text", text: "No indexed documents to search yet." }] };
+    }
+
+    return { content: [{ type: "text", text: formatMatches(matches) }] };
+  },
+);
 
 server.registerTool(
   "read_doc_contents",
