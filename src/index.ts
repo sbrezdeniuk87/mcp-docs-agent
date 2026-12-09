@@ -64,10 +64,12 @@ server.registerTool(
     description:
       "Semantic search over all documents: finds passages by meaning, not exact words. " +
       "Use it when you don't know which document contains the answer. " +
+      "The documents are in English and the search model only understands English, " +
+      "so always write the query in English, translating the user's question if needed. " +
       "Returns the most relevant passages with their document id and a similarity score " +
       "(higher is more relevant); use read_doc_contents to read a whole document.",
     inputSchema: {
-      query: z.string().min(1).describe("What to look for, in natural language"),
+      query: z.string().min(1).describe("What to look for, in natural language, in English"),
       k: z.number().int().min(1).max(20).default(5).describe("How many passages to return"),
     },
   },
