@@ -14,7 +14,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:model": "vitest run --config vitest.model.config.ts",
-    "eval:retrieval": "tsx src/evals/retrieval-eval.ts"
+    "eval:retrieval": "tsx src/evals/retrieval-eval.ts",
+    "eval:answers": "npm run build && tsx src/evals/answer-eval.ts"
   },
   "license": "ISC",
   "dependencies": {

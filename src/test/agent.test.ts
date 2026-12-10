@@ -62,7 +62,9 @@ describe("runAgent", () => {
     });
 
     expect(result.answer).toBe("25 days");
-    expect(result.toolCalls).toEqual([{ name: "search_docs", input: { query: "vacation" }, isError: false }]);
+    expect(result.toolCalls).toEqual([
+      { name: "search_docs", input: { query: "vacation" }, isError: false, output: "vacation-policy.md: 25 days" },
+    ]);
     expect(result.usage).toEqual({ inputTokens: 20, outputTokens: 10 });
     expect(result.iterations).toBe(2);
     expect(requests[1]!.messages.at(-1)).toEqual({

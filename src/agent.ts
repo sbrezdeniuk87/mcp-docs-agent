@@ -3,10 +3,14 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import type { MCPClient } from "./client.js";
 
+export const DEFAULT_AGENT_MODEL = "claude-haiku-5-5";
+
 export type ToolCallRecord = {
   name: string;
   input: unknown;
   isError: boolean;
+  /** Text the tool returned (what the model saw); the judge checks faithfulness against it. */
+  output: string;
 };
 
 export type AgentResult = {
@@ -91,7 +95,7 @@ export async function runAgent({
 
       onToolCall?.(block.name, block.input);
       const { text, isError } = await callToolSafely(mcp, block.name, block.input);
-      toolCalls.push({ name: block.name, input: block.input, isError });
+      toolCalls.push({ name: block.name, input: block.input, isError, output: text });
       toolResults.push({
         type: "tool_result",
         tool_use_id: block.id,

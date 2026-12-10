@@ -4,9 +4,8 @@ import Anthropic from "@anthropic-ai/sdk";
 import * as readline from "node:readline/promises";
 import { stdin as input, stdout as output } from "node:process";
 import { MCPClient } from "./client.js";
-import { runAgent, toAnthropicTools } from "./agent.js";
+import { DEFAULT_AGENT_MODEL, runAgent, toAnthropicTools } from "./agent.js";
 
-const MODEL = "claude-haiku-5-5";
 const MAX_ITERATIONS = 10;
 
 async function main() {
@@ -30,7 +29,7 @@ async function main() {
           anthropic,
           mcp,
           tools,
-          model: MODEL,
+          model: DEFAULT_AGENT_MODEL,
           maxIterations: MAX_ITERATIONS,
           messages: [...history, { role: "user", content: question }],
           onToolCall: (name, args) => console.log(`  → ${name}(${JSON.stringify(args)})`),
