@@ -86,9 +86,9 @@ By tag (MRR):
 - **Too small hurts again.** Small chunks make *competing* documents more focused too: at 250,
   q14 "salary paid incorrectly" lost rank 1 to a one-sentence expense-policy chunk ("reimbursed
   together with the next monthly salary"), and q17 "goals for the first quarter" fell to rank 4.
-- **Caveat:** 28 answerable questions; 0.840 → 0.923 MRR is ~4–5 questions changing rank. The trend
-  (peak at 400, worse at both ends) is consistent, but the exact optimum is not statistically
-  tight. A bigger dataset would be needed to tell 350 from 450.
+- **Caveat:** 400 vs 250 is one question at hit@1 and within noise for MRR, and 400 was picked on
+  this same set. The trend (peak at 400, worse at both ends) is the finding, not the exact optimum;
+  see [Caveats](#caveats).
 - Cost of smaller chunks: ~2× more rows and embeddings than at 800 (45 vs 24): irrelevant at this size,
   but it scales index size and indexing time linearly.
 
@@ -125,13 +125,32 @@ No-answer questions at 400/50:
   does the agent refuse on q29/q30?). Options if that is not enough: a cross-encoder re-ranker
   (scores question–passage pairs, much better calibrated than bi-encoder cosine) or hybrid search.
 
-## Known limitations
+## Caveats
 
-- Small corpus (11 documents) and dataset (31 questions) written by the same person who wrote the
-  documents: optimistic, and differences of 1–2 questions are noise.
-- MRR depends on `--fetch`: a relevant document below the fetched depth counts as 0. Compare runs
+Read the numbers above with these in mind.
+
+- **Tuned on the test set.** `maxChars: 400` was chosen by MRR on the same 31 questions the results
+  are reported on, so 0.923 is an optimistic estimate: the same mistake as tuning a hyperparameter
+  on the test set. There is no held-out set yet; the fix is a tuning/test split (or cross-validation)
+  and re-checking the decision on the part it was not tuned on.
+- **Small dataset, coarse metrics.** 28 answerable questions, so one question is a big step:
+  - one question dropping from rank 1 to 2 moves MRR by 0.5 / 28 ≈ **0.018**;
+  - one question going from found to not found moves MRR and hit@k by 1 / 28 ≈ **0.036**.
+
+  400 vs 250 (MRR 0.923 vs 0.896, hit@1 0.857 vs 0.821) is about one question. 400 vs 800
+  (0.923 vs 0.840) is 4–5 questions and is more likely real. Per-tag numbers rest on 2–3 questions
+  for `multi-doc`, `confusable`, `short-doc`: anecdotes, not measurements.
+- **Questions written by the author of the documents.** Small corpus (11 documents), and the person
+  who wrote the questions knew the documents, so even "paraphrased" questions are closer to the text
+  than real user queries. Expect real-world numbers to be lower.
+- **hit@5 is saturated.** With 11 documents top 5 is half the corpus; it cannot separate configs.
+- **MRR depends on `--fetch`.** A relevant document below the fetched depth counts as 0. Compare runs
   only with the same `--fetch`.
-- English only (all-MiniLM-L6-v2).
+- **English only.** all-MiniLM-L6-v2 is an English model: questions in other languages are not
+  covered by this eval and will retrieve worse (the `search_docs` description asks for English queries).
+- **Index must be clean.** Documents created by hand or by scripts are indexed and can take
+  top-k slots. `npm run smoke` deletes the document it creates; check `SELECT id FROM documents`
+  before a run if results look odd.
 - The chunker's overlap is cut by characters, so a chunk can start mid-word
   (`"t link is valid for 30 minutes."`). Snapping overlap to a word/sentence boundary is a
   possible improvement to evaluate with this same set.
