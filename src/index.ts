@@ -12,12 +12,14 @@ import { createSearcher } from "./searcher.js";
 // Composition root: the only place that knows which embedding model is used.
 // all-MiniLM-L6-v2 truncates input at 256 tokens (~1000 chars of English),
 // so chunks stay well below that.
+// Chunk size chosen by retrieval evals (evals/README.md): 400/50 gave the best
+// MRR (0.923 vs 0.840 at 800, 0.852 at 1200, 0.896 at 250).
 // One provider instance for both: the model loads once, and queries are
 // embedded by the same model as the documents.
 const embeddingProvider = new LocalEmbeddingProvider();
 const indexer = createIndexer({
   provider: embeddingProvider,
-  chunkOptions: { maxChars: 800, overlap: 100 },
+  chunkOptions: { maxChars: 400, overlap: 50 },
 });
 const searcher = createSearcher({ provider: embeddingProvider });
 
