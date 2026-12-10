@@ -2,13 +2,87 @@ import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mc
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 
-const docs: Record<string, string> = {
-  "plan.md": "Q1 plan: ship MCP server, write tests, deploy.",
-  "report.pdf": "Quarterly report: revenue grew 12%.",
-  "notes.txt": "Remember: tools = actions, resources = data, prompts = templates.",
-};
+import { checkDb } from "./db.js";
+import { getDocument, listDocumentIds, createDocument, updateDocument } from "./documents.js";
+import type { ChunkMatch } from "./chunks.js";
+import { createIndexer } from "./indexer.js";
+import { LocalEmbeddingProvider } from "./local-embedding-provider.js";
+import { createSearcher } from "./searcher.js";
+
+// Composition root: the only place that knows which embedding model is used.
+// all-MiniLM-L6-v2 truncates input at 256 tokens (~1000 chars of English),
+// so chunks stay well below that.
+// One provider instance for both: the model loads once, and queries are
+// embedded by the same model as the documents.
+const embeddingProvider = new LocalEmbeddingProvider();
+const indexer = createIndexer({
+  provider: embeddingProvider,
+  chunkOptions: { maxChars: 800, overlap: 100 },
+});
+const searcher = createSearcher({ provider: embeddingProvider });
+
+/**
+ * Re-indexes a document after a write. The document itself is already saved
+ * (source of truth), so an indexing failure must not turn the tool call into
+ * an error: the agent would retry a write that actually succeeded. Instead we
+ * log it and tell the agent that search may be stale.
+ */
+async function reindexAfterWrite(docId: string): Promise<string> {
+  try {
+    await indexer.indexDocument(docId);
+    return "";
+  } catch (err) {
+    console.error(`Failed to index ${docId}:`, err);
+    return " (warning: search index was not updated, search results for it may be stale)";
+  }
+}
+
+async function indexAllDocuments(): Promise<void> {
+  const ids = await listDocumentIds();
+  console.error(`Indexing ${ids.length} documents...`);
+  for (const id of ids) {
+    const count = await indexer.indexDocument(id);
+    console.error(`  ${id}: ${count} chunks`);
+  }
+}
+
+function formatMatches(matches: ChunkMatch[]): string {
+  return matches
+    .map(
+      (m, i) =>
+        `[${i + 1}] ${m.documentId} (chunk ${m.chunkIndex}, score ${m.score.toFixed(2)})\n${m.content}`,
+    )
+    .join("\n\n---\n\n");
+}
 
 const server = new McpServer({ name: "docs-server", version: "0.1.0" });
+
+server.registerTool(
+  "search_docs",
+  {
+    title: "Search documents",
+    description:
+      "Semantic search over all documents: finds passages by meaning, not exact words. " +
+      "Use it when you don't know which document contains the answer. " +
+      "The documents are in English and the search model only understands English, " +
+      "so always write the query in English, translating the user's question if needed. " +
+      "Returns the most relevant passages with their document id and a similarity score " +
+      "(higher is more relevant); use read_doc_contents to read a whole document.",
+    inputSchema: {
+      query: z.string().min(1).describe("What to look for, in natural language, in English"),
+      k: z.number().int().min(1).max(20).default(5).describe("How many passages to return"),
+    },
+  },
+  async ({ query, k }) => {
+    const matches = await searcher.search(query, k);
+
+    if (matches.length === 0) {
+      return { content: [{ type: "text", text: "No indexed documents to search yet." }] };
+    }
+
+    return { content: [{ type: "text", text: formatMatches(matches) }] };
+  },
+);
 
 server.registerTool(
   "read_doc_contents",
@@ -18,8 +92,8 @@ server.registerTool(
     inputSchema: { doc_id: z.string().describe("Document id, e.g. plan.md") },
   },
   async ({ doc_id }) => {
-    const content = docs[doc_id];
-    if (content === undefined) {
+    const content = await getDocument(doc_id);
+    if (content === null) {
       return { content: [{ type: "text", text: `Document ${doc_id} not found` }], isError: true };
     }
     return { content: [{ type: "text", text: content }] };
@@ -33,17 +107,31 @@ server.registerTool(
     description: "Replace a string in a document with new text",
     inputSchema: {
       doc_id: z.string(),
-      oldStr: z.string().describe("Exact text to replace"),
+      oldStr: z.string().min(1).describe("Exact text to replace"),
       newStr: z.string().describe("Replacement text"),
     },
   },
   async ({ doc_id, oldStr, newStr }) => {
-    const content = docs[doc_id];
-    if (content === undefined) {
-      return { content: [{ type: "text", text: `Document ${doc_id} not found` }], isError: true };
+    const result = await updateDocument(doc_id, oldStr, newStr);
+
+    switch (result) {
+      case "updated": {
+        const note = await reindexAfterWrite(doc_id);
+        return { content: [{ type: "text", text: `Updated ${doc_id}${note}` }] };
+      }
+      case "document_not_found":
+        return { content: [{ type: "text", text: `Document ${doc_id} not found` }], isError: true };
+      case "text_not_found":
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Text not found in ${doc_id}. Read the document with read_doc_contents and pass the exact text as oldStr.`,
+            },
+          ],
+          isError: true,
+        };
     }
-    docs[doc_id] = content.replace(oldStr, newStr);
-    return { content: [{ type: "text", text: `Updated ${doc_id}` }] };
   },
 );
 
@@ -57,15 +145,15 @@ server.registerTool(
       content: z.string().describe("Initial content of the document"),
     },
   },
-  async ({doc_id, content}) => {
+  async ({ doc_id, content }) => {
+    const isCreated = await createDocument(doc_id, content);
 
-    if (Object.hasOwn(docs, doc_id)) {
+    if (!isCreated) {
       return { content: [{ type: "text", text: `Document ${doc_id} already exists` }], isError: true };
     }
 
-    docs[doc_id] = content;
-
-    return { content: [{ type: "text", text: `Created ${doc_id}` }] };
+    const note = await reindexAfterWrite(doc_id);
+    return { content: [{ type: "text", text: `Created ${doc_id}${note}` }] };
   }
 );
 
@@ -73,18 +161,22 @@ server.registerResource(
   "doc-list",
   "docs://documents",
   { title: "All documents", description: "List of document ids", mimeType: "application/json" },
-  async (uri) => ({
-    contents: [{ uri: uri.href, mimeType: "application/json", text: JSON.stringify(Object.keys(docs)) }],
-  }),
+  async (uri) => {
+    const ids = await listDocumentIds();
+
+    return {contents: [{ uri: uri.href, mimeType: "application/json", text: JSON.stringify(ids) }]}
+  },
 );
 
 server.registerResource(
   "doc",
   new ResourceTemplate("docs://documents/{doc_id}", { list: undefined }),
   { title: "Document", description: "Contents of a single document", mimeType: "text/plain" },
-  async (uri, { doc_id }) => ({
-    contents: [{ uri: uri.href, mimeType: "text/plain", text: docs[String(doc_id)] ?? "Not found" }],
-  }),
+  async (uri, { doc_id }) => {
+    const content = await getDocument(String(doc_id));
+    
+    return { contents: [{ uri: uri.href, mimeType: "text/plain", text: content ?? "Not found" }] };
+  },
 );
 
 server.registerPrompt(
@@ -132,5 +224,9 @@ server.registerPrompt(
 );
 
 const transport = new StdioServerTransport();
+await checkDb();
+// Index before accepting requests, so the first search sees every document.
+await indexAllDocuments();
 await server.connect(transport);
+// await pool.end();
 console.error("docs-server running on stdio");

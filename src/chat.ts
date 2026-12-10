@@ -30,6 +30,7 @@ async function runAgent(messages: Anthropic.MessageParam[], tools: Anthropic.Too
 
     for (const block of response.content) {
       if (block.type === "tool_use") {
+        console.log(`  → ${block.name}(${JSON.stringify(block.input)})`);
         const result = await mcp.callTool(block.name, block.input as Record<string, unknown>);
 
         const text = result.content
@@ -102,6 +103,7 @@ async function main() {
 
       try{
         const reply = await runAgent(messages, anthropicTools, mcp);
+        console.log(`\nClaude: ${reply}\n`);
       }catch(error) {
         messages.splice(messagesLength)
         console.error('error', error);
