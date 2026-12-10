@@ -13,7 +13,8 @@
     "inspect": "npx @modelcontextprotocol/inspector node dist/index.js",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:model": "vitest run --config vitest.model.config.ts"
+    "test:model": "vitest run --config vitest.model.config.ts",
+    "eval:retrieval": "tsx src/evals/retrieval-eval.ts"
   },
   "license": "ISC",
   "dependencies": {

@@ -61,3 +61,22 @@ export async function searchChunks(embedding: Embedding, k: number): Promise<Chu
 
   return result.rows;
 }
+
+export interface ChunkStats {
+  chunks: number;
+  documents: number;
+  avgChars: number;
+  maxChars: number;
+}
+
+/** Index summary, recorded with eval runs so results say which index they were measured on. */
+export async function getChunkStats(): Promise<ChunkStats> {
+  const result = await pool.query<ChunkStats>(
+    `SELECT count(*)::int                          AS chunks,
+            count(DISTINCT document_id)::int       AS documents,
+            coalesce(round(avg(length(content))), 0)::int AS "avgChars",
+            coalesce(max(length(content)), 0)::int AS "maxChars"
+       FROM chunks`
+  );
+  return result.rows[0]!;
+}
