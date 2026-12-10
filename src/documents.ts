@@ -50,3 +50,10 @@ async function documentExists(id: string): Promise<boolean> {
 
   return result.rowCount === 1;
 }
+
+export async function deleteDocument(id: string): Promise<boolean> {
+  // Chunks go with it: chunks.document_id has ON DELETE CASCADE.
+  const result = await pool.query("DELETE FROM documents WHERE id = $1", [id]);
+
+  return result.rowCount === 1;
+}
