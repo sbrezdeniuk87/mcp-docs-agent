@@ -1,123 +1,67 @@
+// Interactive REPL chat. The agent loop itself lives in agent.ts.
 import "dotenv/config";
 import Anthropic from "@anthropic-ai/sdk";
 import * as readline from "node:readline/promises";
 import { stdin as input, stdout as output } from "node:process";
 import { MCPClient } from "./client.js";
+import { runAgent, toAnthropicTools } from "./agent.js";
 
-const anthropic = new Anthropic();
-const rl = readline.createInterface({ input, output });
-
-const MODEL = {
-  model: "claude-haiku-5-5",
-  max_tokens: 1000
-} 
-
-async function runAgent(messages: Anthropic.MessageParam[], tools: Anthropic.Tool[], mcp: MCPClient): Promise<string> {
-  let response = await anthropic.messages.create({
-    ...MODEL,
-    tools: tools,
-    messages
-  });
-
-  
-  while (response.stop_reason === "tool_use") {
-    messages.push({
-      role: "assistant",
-      content: response.content
-    });
-
-    const toolResults: Anthropic.ToolResultBlockParam[] = [];
-
-    for (const block of response.content) {
-      if (block.type === "tool_use") {
-        console.log(`  → ${block.name}(${JSON.stringify(block.input)})`);
-        const result = await mcp.callTool(block.name, block.input as Record<string, unknown>);
-
-        const text = result.content
-          .filter(item => item.type === 'text')
-          .map(item => item.text)
-          .join("\n");
-
-        toolResults.push({
-          type: "tool_result",
-          tool_use_id: block.id,
-          content: text
-        });
-      }
-    }
-
-    messages.push({ 
-        role: "user",
-        content: toolResults
-      });
-
-    response = await anthropic.messages.create({
-      ...MODEL,
-      tools: tools,
-      messages
-    });    
-  }
-
-  messages.push({ 
-      role: "assistant",
-      content: response.content
-    });
-  
-  const finalText = response.content
-    .filter(item => item.type === 'text')
-    .map(item => item.text)
-    .join("\n");
-
-  return finalText;
-};
+const MODEL = "claude-haiku-5-5";
+const MAX_ITERATIONS = 10;
 
 async function main() {
+  const anthropic = new Anthropic();
   const mcp = new MCPClient("node", ["dist/index.js"]);
-  await mcp.connect();
-  const messages: Anthropic.MessageParam[] = [];
+  const rl = readline.createInterface({ input, output });
 
   try {
-    const toolsList = await mcp.listTools();
+    await mcp.connect();
+    const tools = toAnthropicTools(await mcp.listTools());
+    let history: Anthropic.MessageParam[] = [];
 
-    const anthropicTools: Anthropic.Tool[] = toolsList.map(
-      tool => (
-        { name: tool.name,
-          description: tool.description,
-          input_schema: tool.inputSchema
+    while (true) {
+      const question = (await rl.question("You: ")).trim();
+
+      if (!question) continue;
+      if (question === "exit") break;
+
+      try {
+        const result = await runAgent({
+          anthropic,
+          mcp,
+          tools,
+          model: MODEL,
+          maxIterations: MAX_ITERATIONS,
+          messages: [...history, { role: "user", content: question }],
+          onToolCall: (name, args) => console.log(`  → ${name}(${JSON.stringify(args)})`),
+        });
+
+        if (result.stopReason === "max_iterations") {
+          // History would end with unanswered tool results; drop this turn instead.
+          console.log(`\n(agent gave up after ${MAX_ITERATIONS} steps, question not added to history)\n`);
+          continue;
         }
-      )
-    );
 
-    while(true) {
-      const answer = (await rl.question("You: ")).trim();
+        // runAgent doesn't mutate its input: history only changes on success,
+        // so a failed turn needs no rollback.
+        history = result.messages;
 
-      if (!answer) continue;
-
-      if(answer === 'exit') break;
-
-      const messagesLength = messages.length
-      messages.push({ 
-        role: "user",
-        content: answer
-      });
-
-      try{
-        const reply = await runAgent(messages, anthropicTools, mcp);
-        console.log(`\nClaude: ${reply}\n`);
-      }catch(error) {
-        messages.splice(messagesLength)
-        console.error('error', error);
+        const truncated = result.stopReason === "max_tokens" ? " [truncated: max_tokens]" : "";
+        const errors = result.toolCalls.filter((call) => call.isError).length;
+        console.log(`\nClaude: ${result.answer}${truncated}\n`);
+        console.log(
+          `  (${result.iterations} model calls, ${result.toolCalls.length} tool calls` +
+            `${errors ? `, ${errors} failed` : ""}, ` +
+            `${result.usage.inputTokens} in / ${result.usage.outputTokens} out tokens)\n`
+        );
+      } catch (error) {
+        console.error("error", error);
       }
-      
     }
-
-    
   } finally {
-    await mcp.close();
     rl.close();
+    await mcp.close();
   }
 }
-
-
 
 main().catch(console.error);
