@@ -1,10 +1,19 @@
-# Retrieval evals
+# Evals
+
+Two suites, both run against the real server and data:
+
+- [Retrieval evals](#retrieval-evals) (`npm run eval:retrieval`): does `search_docs` find the right
+  document? No LLM calls.
+- [Answer-quality evals](#answer-quality-evals) (`npm run eval:answers`): does the agent the user
+  talks to give a correct answer, grounded in the documents, and refuse when they don't have one?
+
+## Retrieval evals
 
 Measures how well `search_docs` finds the right document, so chunk size and a relevance
 threshold are chosen from numbers instead of guesses. No LLM calls: only the embedding
 model and Postgres/pgvector.
 
-## How to run
+### How to run
 
 ```bash
 docker compose up -d
@@ -24,7 +33,7 @@ Each run prints a per-question table and a summary and saves the full result
 (options, index stats, metrics, ranked docs per question) to
 `evals/results/<timestamp>_<label>.json` (gitignored; the conclusions live in this file).
 
-## Dataset
+### Dataset
 
 [`retrieval.json`](retrieval.json): 31 questions over 11 documents.
 
@@ -40,7 +49,7 @@ The seed corpus originally had only short documents (~600 chars), so every docum
 chunk and chunk size could not matter. Three long documents (2.5–3.4k chars) were added in
 `db/03-seed-long-docs.sql` before running the experiments.
 
-## Metrics
+### Metrics
 
 Search returns **chunks**; the dataset labels **documents**. Results are collapsed to unique
 documents (best chunk wins, ranks 1..n), after fetching `3k` chunks so one long document cannot
@@ -53,7 +62,7 @@ take several of the k slots.
 - No-answer questions get no hit/recall/MRR (undefined without expected documents); their top
   score is reported for threshold tuning.
 
-## Experiment 1: chunk size
+### Experiment 1: chunk size
 
 `--k 5 --fetch 15`, overlap ≈ 12.5%, same dataset, all-MiniLM-L6-v2.
 
@@ -92,7 +101,7 @@ By tag (MRR):
 - Cost of smaller chunks: ~2× more rows and embeddings than at 800 (45 vs 24): irrelevant at this size,
   but it scales index size and indexing time linearly.
 
-## Experiment 2: relevance threshold
+### Experiment 2: relevance threshold
 
 Top-1 score when the top document is relevant vs when it is wrong or there is no answer:
 
@@ -125,7 +134,7 @@ No-answer questions at 400/50:
   does the agent refuse on q29/q30?). Options if that is not enough: a cross-encoder re-ranker
   (scores question–passage pairs, much better calibrated than bi-encoder cosine) or hybrid search.
 
-## Caveats
+### Caveats
 
 Read the numbers above with these in mind.
 
@@ -155,8 +164,134 @@ Read the numbers above with these in mind.
   (`"t link is valid for 30 minutes."`). Snapping overlap to a word/sentence boundary is a
   possible improvement to evaluate with this same set.
 
+## Answer-quality evals
+
+End to end: every question of [`answers.json`](answers.json) goes through the same agent loop as
+the chat (`runAgent`, real MCP server, Claude Haiku 5.5), then the answer is graded.
+
+### How to run
+
+```bash
+docker compose up -d
+npm run eval:answers                      # no system prompt; generate, then grade
+npm run eval:answers -- --system          # with src/prompts/system.ts
+npm run eval:answers -- --only q07,q31    # a few questions
+npm run eval:answers -- --no-judge        # code graders only (no judge cost)
+npm run eval:grade -- evals/results/<ts>_answers_<label>.json            # re-grade saved answers
+npm run eval:judge-check -- evals/results/<ts>_graded_<label>.json      # judge vs human labels
+```
+
+A run writes two files to `evals/results/`: `<ts>_answers_<label>.json` (answers, tool calls with
+their outputs, usage) and `<ts>_graded_<label>.json` (grades + report). Generation and grading are
+separate on purpose: generation is the paid, non-deterministic part, so saved answers can be
+re-graded with a changed rubric or another judge for the judge's cost only, and judge versions are
+compared on identical answers. The graded file records the judge model and a hash of the judge prompt.
+
+### Dataset
+
+[`answers.json`](answers.json): the 31 questions of `retrieval.json` (a test keeps both files in
+sync) plus, per question, `expectedFacts` (51 atomic facts in total; only facts a correct answer
+must contain, not nice-to-have details) and `shouldRefuse` (true for the 3 no-answer questions).
+Some facts need a small inference: "three weeks" vs the 10-working-day rule (q02), "Asia" vs
+"flights longer than six hours" (q21), "billing" vs "payments" (q24).
+
+### Graders
+
+**Code-based** (`src/evals/graders.ts`, deterministic, free): run completed (`end_turn`), agent
+called `search_docs`, share of expected documents that appeared in tool results, share of expected
+documents the answer names by id (citation), tool errors, model calls.
+
+**LLM judge** (`src/evals/judge.ts`, prompt in `src/evals/prompts/judge-prompt.ts`): Claude Opus 5.5,
+stronger than the agent, structured output validated with zod
+(`{ reasoning, faithfulness 1-5, correctness 1-5, refused }`, reasoning first).
+
+- **faithfulness**: every factual claim is supported by the text the agent retrieved. Judged against
+  the retrieved text only, so true general knowledge that is not in the documents counts as
+  unsupported. This is the hallucination metric.
+- **correctness**: expected facts present (answerable) or quality of the refusal (no-answer).
+- **refused**: the answer says the documents don't cover it and gives no answer.
+
+Reported: correctness and faithfulness means, share of answers scored 4+ ("correct", "faithful"),
+**false refusals** (refused although the answer was in the documents), **refusal rate** on no-answer
+questions, per-tag scores, tokens and cost of agent and judge.
+
+### Judge sanity check
+
+Before trusting the judge, 6 baseline answers (q09, q15, q21, q24, q27, q30: chosen to include
+hedged, partly unsupported and refusal answers) were labelled by hand with the same rubric in
+[`human-labels.json`](human-labels.json), before looking at the judge's scores for them.
+
+| | exact | within 1 | bias (judge - human) |
+|---|---|---|---|
+| faithfulness | 6/6 | 6/6 | 0.00 |
+| correctness | 4/6 | 6/6 | 0.00 |
+| refused | 6/6 | | |
+
+Both disagreements are about **hedged answers**, in opposite directions: q15 ("revenue grew 12%, but
+revenue is not income") human 5 / judge 4; q24 ("two approvals, if billing counts as payments")
+human 4 / judge 5. The rubric doesn't say how to score a correct fact wrapped in a caveat; a rule
+for that would make both graders more consistent. No systematic leniency was found.
+
+**Caveat:** the labels are a draft made by Claude (the assistant that built this eval), not by an
+independent human, so this checks rubric consistency more than human agreement. `labeler` in the
+file says so; a human review of the labels is still to do.
+
+### Experiment 3: system prompt
+
+Same questions, Haiku 5.5, judge Opus 5.5 (prompt `0ecbe6b1`), **two runs per config** because one
+run turned out to be noisy. [`src/prompts/system.ts`](../src/prompts/system.ts): always search first,
+answer only from the documents, no general knowledge, cite document ids, say so plainly when the
+documents don't answer.
+
+| | baseline run 1 | baseline run 2 | system prompt run 1 | system prompt run 2 |
+|---|---|---|---|---|
+| correctness (answerable) | 4.93 | 4.75 | 5.00 | 4.96 |
+| **faithfulness (answerable)** | 4.61 | 4.29 | **4.93** | **4.93** |
+| faithful (F >= 4) | 89% | 82% | 100% | 100% |
+| called `search_docs` | 100% | 96% | 100% | 100% |
+| **cites expected doc id** | 11% | 36% | **100%** | **100%** |
+| false refusals | 0 | 0 | 0 | 0 |
+| **refusal rate (no-answer, 3 q)** | 3/3 | **2/3** | 3/3 | 3/3 |
+| faithfulness (no-answer) | 5.00 | 3.67 | 5.00 | 5.00 |
+| agent tokens in / out | 120k / 11k | 121k / 11k | 148k / 10k | 148k / 10k |
+| agent cost per run | $0.018 | $0.018 | $0.020 | $0.020 |
+| judge cost per run | $0.41 | $0.43 | $0.42 | $0.42 |
+
+**Conclusion: keep the system prompt** (now used by `npm run chat`).
+
+- **Faithfulness is where the prompt helps.** Without it, Haiku pads correct answers with true but
+  unsupported general knowledge: q16 explains MCP from its own knowledge (F3 → F2 across runs),
+  q09 adds a "confirm recovery" step and a migration warning, q21 "most flights to Asia are longer
+  than six hours". With the prompt these disappear (F 4.93 in both runs, every answer 4+).
+- **The baseline's worst failures only showed up in the second run**: q07 misread "what response
+  do I get when I request something that does not exist" as a question about its own tool, called
+  `read_doc_contents` with a made-up id and never searched (C1, F1); q31 said the documents don't
+  cover pizza and then recommended named restaurants from memory (not counted as a refusal, F2).
+  "Always search first" and "answer only from the documents" remove both failure modes.
+- **Citations**: 11–36% → 100%. Users can check the source; it also makes faithfulness auditable.
+- **Refusal without a system prompt was already good in run 1** (3/3), which confirms the retrieval
+  stage's decision to leave "no answer" to the LLM instead of a score threshold, but run 2 shows it
+  is not reliable (2/3). With the prompt it held in both runs, with no false refusals.
+- **Correctness is at the ceiling** (4.75–5.00): the questions are easy for the model once the
+  right chunk is retrieved, so this dataset can't separate configs on correctness. Harder questions
+  (multi-step inference, conflicting documents) are needed for that.
+- Cost: the prompt adds ~380 input tokens per model call (+23% input tokens), $0.002 per run on
+  Haiku. The judge costs ~20× the agent per run.
+
+### Caveats
+
+- **Run-to-run noise is large.** Two identical baseline runs differ by 0.32 faithfulness and one
+  refusal. Single-run comparisons would be misleading; two runs per config is still little.
+  Next: `--repeat N` and report mean ± spread.
+- **3 no-answer questions**: the refusal rate moves in steps of 33%. It is a signal, not a rate.
+- **Ceiling effects**: correctness and refusal are near 100% for the system-prompt config; the
+  dataset can show regressions there but not further improvements.
+- **One judge model, judge prompt tuned by the same author** as the dataset and the system prompt.
+  The judge could share blind spots with the agent (both Claude). Hand labels are a draft (above).
+- Same small corpus and author-written questions as the retrieval evals (see their caveats).
+
 ## Next
 
-- Answer-quality evals: end-to-end through the agent with Claude as a judge (faithfulness,
-  correctness, refusal on no-answer questions).
-- Re-run this eval for hybrid search (tsvector + vector + RRF) and/or a re-ranker.
+- `--repeat N` for answer evals, harder questions (multi-step, conflicting documents), more
+  no-answer questions, human review of `human-labels.json`.
+- Re-run both suites for hybrid search (tsvector + vector + RRF) and/or a re-ranker.

@@ -5,6 +5,7 @@ import * as readline from "node:readline/promises";
 import { stdin as input, stdout as output } from "node:process";
 import { MCPClient } from "./client.js";
 import { DEFAULT_AGENT_MODEL, runAgent, toAnthropicTools } from "./agent.js";
+import { SYSTEM_PROMPT } from "./prompts/system.js";
 
 const MAX_ITERATIONS = 10;
 
@@ -30,6 +31,8 @@ async function main() {
           mcp,
           tools,
           model: DEFAULT_AGENT_MODEL,
+          // Chosen by answer evals: faithfulness and citations up, no-answer refusals stable (evals/README.md).
+          system: SYSTEM_PROMPT,
           maxIterations: MAX_ITERATIONS,
           messages: [...history, { role: "user", content: question }],
           onToolCall: (name, args) => console.log(`  → ${name}(${JSON.stringify(args)})`),
