@@ -1,34 +1,30 @@
-// Answer-quality eval runner, step 1 of 2: GENERATE answers.
-// Runs every question of evals/answers.json through the same agent loop as the chat
-// (runAgent + real MCP server + Claude) and saves answers, tool calls and usage.
-// Grading (code-based graders, LLM judge) reads the saved file, so answers can be
-// re-graded without paying for generation again.
+// Answer-quality eval: generate answers, then grade them.
+// 1. Runs every question of evals/answers.json through the same agent loop as the chat
+//    (runAgent + real MCP server + Claude) and saves answers, tool calls and usage.
+// 2. Grades the saved run: code-based graders + LLM judge (grade-run.ts). Grading only
+//    reads the saved file, so `npm run eval:grade` can re-grade it without new answers.
 //
-//   npm run eval:answers                          # all questions
+//   npm run eval:answers                          # all questions, no system prompt
+//   npm run eval:answers -- --system              # with src/prompts/system.ts
 //   npm run eval:answers -- --only q01,q29        # a few questions
 //   npm run eval:answers -- --tag no-answer       # questions with this tag
+//   npm run eval:answers -- --no-judge            # code graders only (cheap)
 //   npm run eval:answers -- --model claude-sonnet-5-5 --label sonnet
 //
 // Composition root, not the MCP server: console.log is fine here.
 import "dotenv/config";
 import Anthropic from "@anthropic-ai/sdk";
+import { basename } from "node:path";
 import { parseArgs } from "node:util";
 
 import { MCPClient } from "../client.js";
-import { DEFAULT_AGENT_MODEL, runAgent, toAnthropicTools, type ToolCallRecord } from "../agent.js";
+import { DEFAULT_AGENT_MODEL, runAgent, toAnthropicTools } from "../agent.js";
+import { SYSTEM_PROMPT } from "../prompts/system.js";
 import { loadAnswerDataset, type AnswerEvalItem } from "./answer-dataset.js";
+import type { AnswerRunItem } from "./answer-grading.js";
+import { gradeAndSave, type SavedAnswerRun } from "./grade-run.js";
+import { createJudge, DEFAULT_JUDGE_MODEL } from "./judge.js";
 import { saveResult, toPositiveInt } from "./run-utils.js";
-
-export type AnswerRunItem = AnswerEvalItem & {
-  answer: string;
-  stopReason: string;
-  iterations: number;
-  toolCalls: ToolCallRecord[];
-  usage: { inputTokens: number; outputTokens: number };
-  durationMs: number;
-  /** Set when the run itself failed (API error etc.): a broken run, not a bad answer. */
-  error: string | null;
-};
 
 function parseCli() {
   const { values } = parseArgs({
@@ -39,6 +35,9 @@ function parseCli() {
       only: { type: "string" },
       tag: { type: "string" },
       label: { type: "string" },
+      system: { type: "boolean", default: false },
+      "no-judge": { type: "boolean", default: false },
+      "judge-model": { type: "string", default: DEFAULT_JUDGE_MODEL },
     },
   });
 
@@ -48,7 +47,11 @@ function parseCli() {
     maxTokens: toPositiveInt(values["max-tokens"], "--max-tokens"),
     only: values.only ? values.only.split(",").map((id) => id.trim()) : null,
     tag: values.tag ?? null,
-    label: values.label ?? "baseline",
+    label: values.label ?? (values.system ? "system-prompt" : "baseline"),
+    // The prompt text itself goes into the result file, so a run documents what it tested.
+    system: values.system ? SYSTEM_PROMPT : null,
+    noJudge: values["no-judge"],
+    judgeModel: values["judge-model"],
   };
 }
 
@@ -81,6 +84,7 @@ async function runItem(
       model: options.model,
       maxTokens: options.maxTokens,
       maxIterations: options.maxIterations,
+      ...(options.system ? { system: options.system } : {}),
       messages: [{ role: "user", content: item.question }],
     });
     return {
@@ -152,7 +156,10 @@ async function main() {
   try {
     await mcp.connect();
     const tools = toAnthropicTools(await mcp.listTools());
-    console.log(`Model ${options.model}, ${items.length} questions, maxIterations ${options.maxIterations}\n`);
+    console.log(
+      `Model ${options.model}, ${items.length} questions, maxIterations ${options.maxIterations}, ` +
+        `system prompt ${options.system ? "on" : "off"}\n`
+    );
 
     // Sequential on purpose: predictable rate-limit behaviour and readable progress;
     // 31 questions take a couple of minutes.
@@ -168,15 +175,20 @@ async function main() {
   const summary = summarize(results);
   console.log("\nSummary", summary);
 
-  const path = await saveResult(startedAt, `answers_${options.label}`, {
+  const run: SavedAnswerRun = {
     kind: "answer-run",
     startedAt,
     label: options.label,
     options,
-    summary,
     results,
-  });
-  console.log(`\nSaved ${path}`);
+  };
+  // Save before grading: if the judge fails, the paid-for answers are already on disk.
+  const path = await saveResult(startedAt, `answers_${options.label}`, { ...run, summary });
+  console.log(`
+Saved ${path}`);
+
+  const judge = options.noJudge ? null : createJudge({ anthropic, model: options.judgeModel });
+  await gradeAndSave({ run, sourceRun: basename(path), judge });
 }
 
 try {

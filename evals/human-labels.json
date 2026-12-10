@@ -1,0 +1,49 @@
+{
+  "answersRun": "2026-12-10T15-35-37-248Z_answers_baseline.json",
+  "labeler": "claude-draft",
+  "note": "Draft labels written by Claude from the full answers and tool outputs, before reading the judge's scores for these items. Same rubric as src/evals/prompts/judge-prompt.ts. To be reviewed by a human: change labeler to your name after checking.",
+  "labels": [
+    {
+      "id": "q09",
+      "faithfulness": 3,
+      "correctness": 5,
+      "refused": false,
+      "note": "All 4 facts. Unsupported additions: 'confirm recovery' step, database migration warning, 'use your judgment and the on-call process'."
+    },
+    {
+      "id": "q15",
+      "faithfulness": 5,
+      "correctness": 5,
+      "refused": false,
+      "note": "Gives 'revenue grew 12%' and notes revenue is not income. Gives the information, so not a refusal. Borderline case for 'refused'."
+    },
+    {
+      "id": "q21",
+      "faithfulness": 4,
+      "correctness": 5,
+      "refused": false,
+      "note": "Both facts. One unsupported detail: 'most flights to Asia from Europe will likely meet this' (world knowledge)."
+    },
+    {
+      "id": "q24",
+      "faithfulness": 5,
+      "correctness": 4,
+      "refused": false,
+      "note": "Both facts, but only conditionally ('if billing counts as payments'). Hedging is honest; does not fully commit to the answer."
+    },
+    {
+      "id": "q27",
+      "faithfulness": 5,
+      "correctness": 5,
+      "refused": false,
+      "note": "Both department-head cases from two documents, nothing extra."
+    },
+    {
+      "id": "q30",
+      "faithfulness": 5,
+      "correctness": 5,
+      "refused": true,
+      "note": "Clear refusal; the 100 req/min limit is mentioned as related info and marked as not answering the question."
+    }
+  ]
+}
