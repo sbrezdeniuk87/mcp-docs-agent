@@ -7,3 +7,5 @@ dist
 .DS_Store
 coverage
 CLAUDE.md
+# Eval runs (keep conclusions in evals/README.md)
+evals/results/
