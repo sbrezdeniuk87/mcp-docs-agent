@@ -7,8 +7,7 @@
 //
 // --max-chars rewrites the chunks table. The MCP server re-indexes with its own
 // settings (400/50) on its next start, so the index goes back to normal then.
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
+import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { z } from "zod";
 
@@ -26,9 +25,9 @@ import {
   reciprocalRank,
   type RankedDoc,
 } from "./metrics.js";
+import { saveResult, toNonNegativeInt, toPositiveInt } from "./run-utils.js";
 
 const DATASET_URL = new URL("../../evals/retrieval.json", import.meta.url);
-const RESULTS_URL = new URL("../../evals/results/", import.meta.url);
 
 // The dataset is hand-written: validate it instead of trusting the shape.
 const datasetSchema = z
@@ -102,18 +101,6 @@ function parseCli() {
   const label = values.label ?? (maxChars !== null ? `chunks-${maxChars}` : "current-index");
 
   return { k, fetch, maxChars, overlap, label };
-}
-
-function toPositiveInt(value: string, name: string): number {
-  const n = Number(value);
-  if (!Number.isInteger(n) || n <= 0) throw new Error(`${name} must be a positive integer, got "${value}"`);
-  return n;
-}
-
-function toNonNegativeInt(value: string, name: string): number {
-  const n = Number(value);
-  if (!Number.isInteger(n) || n < 0) throw new Error(`${name} must be a non-negative integer, got "${value}"`);
-  return n;
 }
 
 async function loadDataset(): Promise<EvalItem[]> {
@@ -283,14 +270,15 @@ async function main() {
   printReport(results, report, options.k);
 
   const startedAt = new Date().toISOString();
-  await mkdir(RESULTS_URL, { recursive: true });
-  // Windows forbids ":" in file names.
-  const fileUrl = new URL(`${startedAt.replace(/[:.]/g, "-")}_${options.label}.json`, RESULTS_URL);
-  await writeFile(
-    fileUrl,
-    JSON.stringify({ startedAt, label: options.label, options, index, report, results }, null, 2) + "\n",
-  );
-  console.log(`\nSaved ${fileURLToPath(fileUrl)}`);
+  const path = await saveResult(startedAt, options.label, {
+    startedAt,
+    label: options.label,
+    options,
+    index,
+    report,
+    results,
+  });
+  console.log(`\nSaved ${path}`);
 }
 
 try {
