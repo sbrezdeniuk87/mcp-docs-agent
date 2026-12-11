@@ -20,8 +20,13 @@ export class MCPClient {
     return result.tools;
   }
 
-  async callTool(name: string, args: Record<string, unknown>) {
-    return (await this.client.callTool({ name, arguments: args })) as CallToolResult;
+  /** `meta` is sent as the request's `_meta` (e.g. how the call was approved). */
+  async callTool(name: string, args: Record<string, unknown>, meta?: Record<string, unknown>) {
+    return (await this.client.callTool({
+      name,
+      arguments: args,
+      ...(meta ? { _meta: meta } : {}),
+    })) as CallToolResult;
   }
 
   async listPrompts() {

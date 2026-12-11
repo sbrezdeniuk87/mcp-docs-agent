@@ -7,10 +7,27 @@
   },
   "rules": {
     "no-console": "off",
-    "import/no-unassigned-import": ["warn", { "allow": ["dotenv/config"] }],
+    "import/no-unassigned-import": [
+      "warn",
+      {
+        "allow": ["dotenv/config"]
+      }
+    ],
     "typescript/no-explicit-any": "warn",
     "typescript/consistent-type-imports": "error",
-    "no-unused-vars": ["error", { "argsIgnorePattern": "^_", "varsIgnorePattern": "^_" }]
+    "no-unused-vars": [
+      "error",
+      {
+        "argsIgnorePattern": "^_",
+        "varsIgnorePattern": "^_"
+      }
+    ],
+    "no-underscore-dangle": [
+      "warn",
+      {
+        "allow": ["_meta"]
+      }
+    ]
   },
   "ignorePatterns": ["dist/**", "node_modules/**", "evals/results/**"]
 }

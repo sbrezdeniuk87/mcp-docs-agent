@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type Anthropic from "@anthropic-ai/sdk";
 import type { MCPClient } from "../client.js";
-import { runAgent } from "../agent.js";
+import { deniedMessage, runAgent } from "../agent.js";
+import { APPROVAL_META_KEY } from "../tool-policy.js";
 
 // Minimal fakes: only the members runAgent uses.
 type FakeResponse = { content: unknown[]; stop_reason: string };
@@ -22,9 +23,12 @@ function fakeAnthropic(responses: FakeResponse[]) {
   return { anthropic: client as unknown as Anthropic, requests };
 }
 
-function fakeMcp(handler: (name: string, args: Record<string, unknown>) => unknown) {
+function fakeMcp(
+  handler: (name: string, args: Record<string, unknown>, meta?: Record<string, unknown>) => unknown,
+) {
   return {
-    callTool: async (name: string, args: Record<string, unknown>) => handler(name, args),
+    callTool: async (name: string, args: Record<string, unknown>, meta?: Record<string, unknown>) =>
+      handler(name, args, meta),
   } as unknown as MCPClient;
 }
 
@@ -39,6 +43,16 @@ const ok = (t: string) => ({ content: [{ type: "text", text: t }] });
 
 const base = { tools: [], model: "test-model" };
 const question: Anthropic.MessageParam[] = [{ role: "user", content: "How many vacation days?" }];
+
+// One turn where the model wants to edit a document, then answers.
+const writeTurn = () =>
+  fakeAnthropic([
+    {
+      content: [toolUse("t1", "edit_document", { doc_id: "a.md", oldStr: "x", newStr: "y" })],
+      stop_reason: "tool_use",
+    },
+    { content: [text("Done")], stop_reason: "end_turn" },
+  ]);
 
 describe("runAgent", () => {
   it("returns the answer directly when no tool is needed", async () => {
@@ -78,6 +92,7 @@ describe("runAgent", () => {
         input: { query: "vacation" },
         isError: false,
         output: "vacation-policy.md: 25 days",
+        approval: "auto",
       },
     ]);
     expect(result.usage).toEqual({ inputTokens: 20, outputTokens: 10 });
@@ -189,5 +204,71 @@ describe("runAgent", () => {
 
     expect(history).toEqual(question);
     expect(result.messages).toHaveLength(4);
+  });
+
+  describe("human-in-the-loop", () => {
+    it("does not call a denied tool and tells the model it was denied", async () => {
+      const { anthropic, requests } = writeTurn();
+      const calls: string[] = [];
+      const mcp = fakeMcp((name) => {
+        calls.push(name);
+        return ok("Updated a.md");
+      });
+
+      const result = await runAgent({
+        ...base,
+        anthropic,
+        mcp,
+        messages: question,
+        approve: async () => "denied",
+      });
+
+      expect(calls).toEqual([]);
+      expect(result.toolCalls[0]).toMatchObject({ isError: true, approval: "denied" });
+      expect(requests[1]!.messages.at(-1)!.content).toEqual([
+        expect.objectContaining({ is_error: true, content: deniedMessage("edit_document") }),
+      ]);
+    });
+
+    it("runs an approved tool and reports the approval to the server in _meta", async () => {
+      const { anthropic } = writeTurn();
+      const seenMeta: unknown[] = [];
+      const approvals: unknown[] = [];
+      const mcp = fakeMcp((_name, _args, meta) => {
+        seenMeta.push(meta);
+        return ok("Updated a.md");
+      });
+
+      const result = await runAgent({
+        ...base,
+        anthropic,
+        mcp,
+        messages: question,
+        approve: async (call) => {
+          approvals.push(call);
+          return "approved";
+        },
+      });
+
+      expect(approvals).toEqual([
+        { name: "edit_document", input: { doc_id: "a.md", oldStr: "x", newStr: "y" } },
+      ]);
+      expect(seenMeta).toEqual([{ [APPROVAL_META_KEY]: "approved" }]);
+      expect(result.toolCalls[0]).toMatchObject({ isError: false, approval: "approved" });
+    });
+
+    it("runs every call as auto without an approver (evals)", async () => {
+      const { anthropic } = writeTurn();
+      const seenMeta: unknown[] = [];
+      const mcp = fakeMcp((_name, _args, meta) => {
+        seenMeta.push(meta);
+        return ok("Updated a.md");
+      });
+
+      const result = await runAgent({ ...base, anthropic, mcp, messages: question });
+
+      expect(seenMeta).toEqual([{ [APPROVAL_META_KEY]: "auto" }]);
+      expect(result.toolCalls[0]!.approval).toBe("auto");
+    });
   });
 });

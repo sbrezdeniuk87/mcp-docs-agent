@@ -2,6 +2,7 @@
 // No I/O here (no console.log, no readline): callers decide what to print.
 import type Anthropic from "@anthropic-ai/sdk";
 import type { MCPClient } from "./client.js";
+import { APPROVAL_META_KEY, type ApprovalStatus } from "./tool-policy.js";
 
 export const DEFAULT_AGENT_MODEL = "claude-haiku-5-5";
 
@@ -11,7 +12,18 @@ export type ToolCallRecord = {
   isError: boolean;
   /** Text the tool returned (what the model saw); the judge checks faithfulness against it. */
   output: string;
+  /** How the call was authorized. Optional: results saved before HITL don't have it. */
+  approval?: ApprovalStatus;
 };
+
+/** A tool call the model asked for, before it runs. */
+export type ToolCallRequest = { name: string; input: unknown };
+
+/**
+ * Decides whether a tool call may run, e.g. by asking a human. Returns how it was
+ * authorized; "denied" means the call is not executed.
+ */
+export type ApproveToolCall = (call: ToolCallRequest) => Promise<ApprovalStatus>;
 
 export type AgentResult = {
   answer: string;
@@ -36,6 +48,8 @@ export type RunAgentOptions = {
   maxIterations?: number;
   /** Called before each tool call, e.g. to print progress in the chat. */
   onToolCall?: (name: string, input: unknown) => void;
+  /** Human-in-the-loop hook. Without it every call runs ("auto"), as in evals. */
+  approve?: ApproveToolCall;
 };
 
 export type McpTool = Awaited<ReturnType<MCPClient["listTools"]>>[number];
@@ -58,6 +72,7 @@ export async function runAgent({
   maxTokens = 1000,
   maxIterations = 10,
   onToolCall,
+  approve,
 }: RunAgentOptions): Promise<AgentResult> {
   // Work on a copy: the caller's history only changes if the turn succeeds.
   const messages = [...inputMessages];
@@ -94,8 +109,14 @@ export async function runAgent({
       if (block.type !== "tool_use") continue;
 
       onToolCall?.(block.name, block.input);
-      const { text, isError } = await callToolSafely(mcp, block.name, block.input);
-      toolCalls.push({ name: block.name, input: block.input, isError, output: text });
+      const approval = approve ? await approve({ name: block.name, input: block.input }) : "auto";
+      // A denied call never reaches the server. It goes back to the model as an error
+      // result, so the model can explain or ask instead of silently retrying.
+      const { text, isError } =
+        approval === "denied"
+          ? { text: deniedMessage(block.name), isError: true }
+          : await callToolSafely(mcp, block.name, block.input, approval);
+      toolCalls.push({ name: block.name, input: block.input, isError, output: text, approval });
       toolResults.push({
         type: "tool_result",
         tool_use_id: block.id,
@@ -119,13 +140,24 @@ export async function runAgent({
   };
 }
 
+export function deniedMessage(name: string): string {
+  return (
+    `The user denied the ${name} call, it was not executed. ` +
+    "Do not retry it: tell the user the action was not performed, or ask what to do instead."
+  );
+}
+
 async function callToolSafely(
   mcp: MCPClient,
   name: string,
   input: unknown,
+  approval: ApprovalStatus,
 ): Promise<{ text: string; isError: boolean }> {
   try {
-    const result = await mcp.callTool(name, input as Record<string, unknown>);
+    // The server records the approval status in its audit log.
+    const result = await mcp.callTool(name, input as Record<string, unknown>, {
+      [APPROVAL_META_KEY]: approval,
+    });
     const text = result.content
       .filter((item) => item.type === "text")
       .map((item) => item.text)

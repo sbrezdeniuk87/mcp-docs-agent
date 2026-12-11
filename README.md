@@ -9,14 +9,14 @@ eval suite that chose the chunking settings.
 
 ## Features
 
-| MCP primitive | Name | What it does |
-|---|---|---|
-| Tool | `search_docs` | Semantic search over document chunks (top-k with scores) |
-| Tool | `read_doc_contents` | Full text of one document |
-| Tool | `create_doc` | Create a document, then index it |
-| Tool | `edit_document` | Replace exact text in a document, then re-index it |
-| Resource | `docs://documents`, `docs://documents/{doc_id}` | Document list / one document |
-| Prompt | `format`, `summarize` | Reusable prompts for a document |
+| MCP primitive | Name | What it does | Annotations |
+|---|---|---|---|
+| Tool | `search_docs` | Semantic search over document chunks (top-k with scores) | read-only |
+| Tool | `read_doc_contents` | Full text of one document | read-only |
+| Tool | `create_doc` | Create a document, then index it | write, never overwrites |
+| Tool | `edit_document` | Replace exact text in a document, then re-index it | destructive |
+| Resource | `docs://documents`, `docs://documents/{doc_id}` | Document list / one document | |
+| Prompt | `format`, `summarize` | Reusable prompts for a document | |
 
 **RAG pipeline:** document → chunker (paragraphs → sentences → chars, 400 chars, 50 overlap) →
 local embeddings (`Xenova/all-MiniLM-L6-v2`, 384 dims, no API calls) → `chunks` table with an
@@ -52,6 +52,59 @@ The first start downloads the embedding model and indexes all documents.
 | `npm run smoke` | Calls every MCP primitive once; cleans up the document it creates |
 | `npm run eval:retrieval` | Retrieval evals (see below) |
 | `npm run eval:answers` | Answer-quality evals: agent + graders + LLM judge (see below) |
+
+## Human-in-the-loop and audit log
+
+Every agent decision that touches data is approved by a human and recorded.
+
+**Approval (client side).** Each tool declares standard MCP
+[annotations](https://modelcontextprotocol.io/specification/2025-06-18/server/tools)
+(`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) on the server. The chat
+reads them from `listTools()` and asks before any tool that is not explicitly read-only; a tool
+without annotations needs approval too (fail closed: annotations are hints from a server the
+client may not trust).
+
+```
+You: Create a document hitl-check.md with the content "hello"
+  → create_doc({"doc_id":"hitl-check.md","content":"hello"})
+
+  ⚠ create_doc wants to change data:
+    { "doc_id": "hitl-check.md", "content": "hello" }
+  Approve? (y/n) n
+  ✗ denied
+
+Claude: I didn't create hitl-check.md. The create request was denied, so no document was written.
+```
+
+A denied call never reaches the server; the model gets an error `tool_result` saying the user
+declined, so it explains instead of retrying. `runAgent` takes the approver as an injected
+`approve()` function; evals pass none and run every call as `auto`.
+
+**Audit log (server side).** Every tool handler is wrapped, so calls from any client (this chat,
+Claude Desktop, MCP Inspector) land in `agent_audit_log`: session, tool, input, result summary,
+error flag, approval status (reported by the client in the request's `_meta`, `unknown` if it
+didn't say) and duration. Inputs and results are masked first: e-mails, API keys (`sk-…`, AWS,
+GitHub), JWTs, bearer tokens, passwords in connection strings and values under keys like
+`password` / `apiKey` / `token`; long strings are truncated.
+
+```sql
+-- What did the agent change today, and who approved it?
+SELECT created_at, tool_name, input->>'doc_id' AS doc, approval_status, is_error, duration_ms
+FROM agent_audit_log
+WHERE tool_name NOT IN ('search_docs', 'read_doc_contents')
+  AND created_at > now() - interval '1 day'
+ORDER BY created_at DESC;
+```
+
+Existing database: apply the table without wiping data (the server refuses to start without it):
+
+```bash
+docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < db/04-audit-log.sql
+```
+
+Known limits: the approval status is client-reported (the server can't verify a human said yes);
+denied calls are visible in the chat, not in the server log; calls rejected by input validation
+before the handler runs are not logged; masking is regex based, best effort.
 
 ## Connect to Claude Code / Claude Desktop
 
@@ -126,7 +179,11 @@ npm run eval:answers -- --system                         # answer quality (agent
 src/index.ts          MCP server, composition root (tools, resources, prompts)
 src/client.ts         MCP client
 src/agent.ts          tool-use agent loop (runAgent), shared by chat and evals
-src/chat.ts           REPL chat
+src/chat.ts           REPL chat, asks before non-read-only tools
+src/tool-policy.ts    needsApproval (from MCP annotations), approval status in _meta
+src/tool-audit.ts     wraps tool handlers: audit entry for every call
+src/audit-log.ts      audit log repository (SQL)
+src/redact.ts         masks secrets/PII before logging
 src/prompts/system.ts agent system prompt (chosen by answer evals)
 src/documents.ts      documents repository (SQL)
 src/chunks.ts         chunks repository: replaceChunks, searchChunks (SQL)
