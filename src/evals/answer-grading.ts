@@ -15,6 +15,8 @@ export type AnswerRunItem = AnswerEvalItem & {
   durationMs: number;
   /** Set when the run itself failed (API error etc.): a broken run, not a bad answer. */
   error: string | null;
+  /** Trace of this question's agent run; runs saved before Stage 5 don't have it. */
+  traceId?: string;
 };
 
 export type GradedItem = AnswerRunItem & {

@@ -11,6 +11,8 @@ import {
 import type { Judge } from "./judge.js";
 import { JUDGE_SYSTEM_PROMPT } from "./prompts/judge-prompt.js";
 import { saveResult } from "./run-utils.js";
+import { postScores } from "./langfuse-scores.js";
+import { isLangfuseConfigured } from "../tracing/init.js";
 
 export type SavedAnswerRun = {
   kind: "answer-run";
@@ -59,5 +61,16 @@ export async function gradeAndSave({
     items: graded,
   });
   console.log(`\nSaved ${path}`);
+
+  // After saving: a Langfuse outage must not lose the graded file.
+  if (isLangfuseConfigured()) {
+    try {
+      const sent = await postScores(graded, { label: run.label, judgeModel: judge?.model ?? null });
+      console.log(`Sent ${sent} scores to Langfuse (items without a traceId are skipped)`);
+    } catch (err) {
+      console.error("Could not send scores to Langfuse:", err);
+    }
+  }
+
   return { graded, report, path };
 }

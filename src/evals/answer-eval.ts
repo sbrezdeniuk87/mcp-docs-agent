@@ -25,6 +25,8 @@ import type { AnswerRunItem } from "./answer-grading.js";
 import { gradeAndSave, type SavedAnswerRun } from "./grade-run.js";
 import { createJudge, DEFAULT_JUDGE_MODEL } from "./judge.js";
 import { saveResult, toPositiveInt } from "./run-utils.js";
+import type { AgentTracer } from "../tracing/agent-tracer.js";
+import { initTracing } from "../tracing/init.js";
 
 function parseCli() {
   const { values } = parseArgs({
@@ -73,8 +75,9 @@ function selectItems(dataset: AnswerEvalItem[], options: Options): AnswerEvalIte
 
 async function runItem(
   item: AnswerEvalItem,
-  deps: { anthropic: Anthropic; mcp: MCPClient; tools: Anthropic.Tool[] },
+  deps: { anthropic: Anthropic; mcp: MCPClient; tools: Anthropic.Tool[]; tracer: AgentTracer },
   options: Options,
+  sessionId: string,
 ): Promise<AnswerRunItem> {
   const started = Date.now();
   try {
@@ -86,6 +89,14 @@ async function runItem(
       maxIterations: options.maxIterations,
       ...(options.system ? { system: options.system } : {}),
       messages: [{ role: "user", content: item.question }],
+      // The whole eval run is one Langfuse session; each question is one trace, filterable
+      // by the run label and the dataset tags. Judge scores are attached to it later.
+      trace: {
+        name: "answer-eval",
+        sessionId,
+        tags: ["eval", options.label, ...item.tags],
+        metadata: { questionId: item.id, label: options.label, model: options.model },
+      },
     });
     return {
       ...item,
@@ -96,6 +107,7 @@ async function runItem(
       usage: result.usage,
       durationMs: Date.now() - started,
       error: null,
+      traceId: result.traceId,
     };
   } catch (err) {
     // One failed question must not throw away the answers already paid for.
@@ -149,9 +161,11 @@ async function main() {
   const anthropic = new Anthropic({ maxRetries: 4 });
   // Same server binary as the chat: the eval measures what users get. `npm run
   // eval:answers` builds first. The server re-indexes all documents on start.
-  const mcp = new MCPClient("node", ["dist/index.js"]);
+  const mcp = new MCPClient("node", ["dist/index.js"], MCPClient.serverEnv());
+  const tracing = initTracing();
 
   const startedAt = new Date().toISOString();
+  const sessionId = `eval-${options.label}-${startedAt}`;
   const results: AnswerRunItem[] = [];
 
   try {
@@ -159,18 +173,25 @@ async function main() {
     const tools = toAnthropicTools(await mcp.listTools());
     console.log(
       `Model ${options.model}, ${items.length} questions, maxIterations ${options.maxIterations}, ` +
-        `system prompt ${options.system ? "on" : "off"}\n`,
+        `system prompt ${options.system ? "on" : "off"}, ` +
+        `tracing ${tracing.enabled ? `on (session ${sessionId})` : "off"}\n`,
     );
 
     // Sequential on purpose: predictable rate-limit behaviour and readable progress;
     // 31 questions take a couple of minutes.
     for (const [index, item] of items.entries()) {
-      const result = await runItem(item, { anthropic, mcp, tools }, options);
+      const result = await runItem(
+        item,
+        { anthropic, mcp, tools, tracer: tracing.tracer },
+        options,
+        sessionId,
+      );
       results.push(result);
       printItem(result, index, items.length);
     }
   } finally {
     await mcp.close();
+    await tracing.shutdown();
   }
 
   const summary = summarize(results);

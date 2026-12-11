@@ -3,6 +3,13 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import type { MCPClient } from "./client.js";
 import { APPROVAL_META_KEY, type ApprovalStatus } from "./tool-policy.js";
+import { TRACE_META_KEY } from "./trace-context.js";
+import {
+  noopTracer,
+  type AgentTracer,
+  type RunAttributes,
+  type RunObserver,
+} from "./tracing/agent-tracer.js";
 
 export const DEFAULT_AGENT_MODEL = "claude-haiku-5-5";
 
@@ -35,6 +42,8 @@ export type AgentResult = {
   iterations: number;
   /** The model's last stop_reason, or "max_iterations" if the loop was cut off. */
   stopReason: string;
+  /** Id of this run's trace; also sent to the server with every tool call. */
+  traceId: string;
 };
 
 export type RunAgentOptions = {
@@ -50,6 +59,10 @@ export type RunAgentOptions = {
   onToolCall?: (name: string, input: unknown) => void;
   /** Human-in-the-loop hook. Without it every call runs ("auto"), as in evals. */
   approve?: ApproveToolCall;
+  /** Where the run is recorded (Langfuse in chat/evals). Default: noop, ids only. */
+  tracer?: AgentTracer;
+  /** Trace name, session, tags, metadata. */
+  trace?: RunAttributes;
 };
 
 export type McpTool = Awaited<ReturnType<MCPClient["listTools"]>>[number];
@@ -62,32 +75,82 @@ export function toAnthropicTools(tools: McpTool[]): Anthropic.Tool[] {
   }));
 }
 
-export async function runAgent({
-  anthropic,
-  mcp,
-  tools,
-  messages: inputMessages,
-  model,
-  system,
-  maxTokens = 1000,
-  maxIterations = 10,
-  onToolCall,
-  approve,
-}: RunAgentOptions): Promise<AgentResult> {
+export async function runAgent(options: RunAgentOptions): Promise<AgentResult> {
+  const { tracer = noopTracer, trace = { name: "agent-run" }, messages } = options;
+  const lastMessage = messages.at(-1);
+
+  return tracer.run({ ...trace, input: lastMessage?.content ?? null }, async (run) => {
+    try {
+      const result = await agentLoop(options, run);
+      run.end({
+        output: result.answer,
+        metadata: {
+          stopReason: result.stopReason,
+          iterations: result.iterations,
+          toolCalls: result.toolCalls.length,
+          inputTokens: result.usage.inputTokens,
+          outputTokens: result.usage.outputTokens,
+        },
+      });
+      return result;
+    } catch (error) {
+      run.end({ output: null, error });
+      throw error;
+    }
+  });
+}
+
+async function agentLoop(
+  {
+    anthropic,
+    mcp,
+    tools,
+    messages: inputMessages,
+    model,
+    system,
+    maxTokens = 1000,
+    maxIterations = 10,
+    onToolCall,
+    approve,
+  }: RunAgentOptions,
+  run: RunObserver,
+): Promise<AgentResult> {
   // Work on a copy: the caller's history only changes if the turn succeeds.
   const messages = [...inputMessages];
   const toolCalls: ToolCallRecord[] = [];
   const usage = { inputTokens: 0, outputTokens: 0 };
+  const { traceId } = run;
 
   for (let iteration = 1; iteration <= maxIterations; iteration++) {
-    const response = await anthropic.messages.create({
+    const generation = run.generation({
       model,
-      max_tokens: maxTokens,
-      tools,
-      messages,
-      ...(system ? { system } : {}),
+      iteration,
+      input: { system: system ?? null, messages: [...messages] },
+      modelParameters: { max_tokens: maxTokens },
     });
 
+    let response: Anthropic.Message;
+    try {
+      response = await anthropic.messages.create({
+        model,
+        max_tokens: maxTokens,
+        tools,
+        messages,
+        ...(system ? { system } : {}),
+      });
+    } catch (error) {
+      generation.fail(error);
+      throw error;
+    }
+
+    generation.end({
+      output: response.content,
+      usage: {
+        inputTokens: response.usage.input_tokens,
+        outputTokens: response.usage.output_tokens,
+      },
+      stopReason: response.stop_reason,
+    });
     usage.inputTokens += response.usage.input_tokens;
     usage.outputTokens += response.usage.output_tokens;
     messages.push({ role: "assistant", content: response.content });
@@ -100,6 +163,7 @@ export async function runAgent({
         usage,
         iterations: iteration,
         stopReason: response.stop_reason ?? "unknown",
+        traceId,
       };
     }
 
@@ -109,13 +173,19 @@ export async function runAgent({
       if (block.type !== "tool_use") continue;
 
       onToolCall?.(block.name, block.input);
+      // The span covers the approval wait too: in the trace you see how long a human took.
+      const toolSpan = run.tool({ name: block.name, toolCallId: block.id, input: block.input });
       const approval = approve ? await approve({ name: block.name, input: block.input }) : "auto";
       // A denied call never reaches the server. It goes back to the model as an error
       // result, so the model can explain or ask instead of silently retrying.
       const { text, isError } =
         approval === "denied"
           ? { text: deniedMessage(block.name), isError: true }
-          : await callToolSafely(mcp, block.name, block.input, approval);
+          : await callToolSafely(mcp, block.name, block.input, {
+              [APPROVAL_META_KEY]: approval,
+              [TRACE_META_KEY]: { traceId, toolCallId: block.id },
+            });
+      toolSpan.end({ output: text, isError, approval });
       toolCalls.push({ name: block.name, input: block.input, isError, output: text, approval });
       toolResults.push({
         type: "tool_result",
@@ -137,6 +207,7 @@ export async function runAgent({
     usage,
     iterations: maxIterations,
     stopReason: "max_iterations",
+    traceId,
   };
 }
 
@@ -151,13 +222,11 @@ async function callToolSafely(
   mcp: MCPClient,
   name: string,
   input: unknown,
-  approval: ApprovalStatus,
+  meta: Record<string, unknown>,
 ): Promise<{ text: string; isError: boolean }> {
   try {
-    // The server records the approval status in its audit log.
-    const result = await mcp.callTool(name, input as Record<string, unknown>, {
-      [APPROVAL_META_KEY]: approval,
-    });
+    // meta: approval status and trace ids, recorded by the server in its logs and audit log.
+    const result = await mcp.callTool(name, input as Record<string, unknown>, meta);
     const text = result.content
       .filter((item) => item.type === "text")
       .map((item) => item.text)
