@@ -1,9 +1,4 @@
-import {
-  env,
-  LogLevel,
-  pipeline,
-  type FeatureExtractionPipeline,
-} from "@huggingface/transformers";
+import { env, LogLevel, pipeline, type FeatureExtractionPipeline } from "@huggingface/transformers";
 import type { Embedding, EmbeddingProvider } from "./embeddings.js";
 
 // The library prints info/debug messages with console.log (stdout), which

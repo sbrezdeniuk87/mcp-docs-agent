@@ -43,7 +43,11 @@ describe("docsSeen", () => {
   });
 
   it("adds successfully read documents and ignores failed calls", () => {
-    const seen = docsSeen([read("plan.md"), read("nope.md", true), search("[1] x.md (chunk 0, score 1)", true)]);
+    const seen = docsSeen([
+      read("plan.md"),
+      read("nope.md", true),
+      search("[1] x.md (chunk 0, score 1)", true),
+    ]);
     expect(seen).toEqual(new Set(["plan.md"]));
   });
 });
@@ -72,7 +76,10 @@ describe("gradeRun", () => {
 
   it("gives shares for multi-doc questions", () => {
     const grades = gradeRun(
-      run({ expectedDocIds: ["vacation-policy.md", "security-policy.md"], answer: "vacation-policy.md says…" }),
+      run({
+        expectedDocIds: ["vacation-policy.md", "security-policy.md"],
+        answer: "vacation-policy.md says…",
+      }),
     );
     expect(grades.retrievedExpectedDocs).toBe(0.5);
     expect(grades.citedExpectedDocs).toBe(0.5);

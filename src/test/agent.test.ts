@@ -29,7 +29,12 @@ function fakeMcp(handler: (name: string, args: Record<string, unknown>) => unkno
 }
 
 const text = (t: string) => ({ type: "text", text: t });
-const toolUse = (id: string, name: string, input: unknown) => ({ type: "tool_use", id, name, input });
+const toolUse = (id: string, name: string, input: unknown) => ({
+  type: "tool_use",
+  id,
+  name,
+  input,
+});
 const ok = (t: string) => ({ content: [{ type: "text", text: t }] });
 
 const base = { tools: [], model: "test-model" };
@@ -39,7 +44,12 @@ describe("runAgent", () => {
   it("returns the answer directly when no tool is needed", async () => {
     const { anthropic } = fakeAnthropic([{ content: [text("Hi")], stop_reason: "end_turn" }]);
 
-    const result = await runAgent({ ...base, anthropic, mcp: fakeMcp(() => ok("")), messages: question });
+    const result = await runAgent({
+      ...base,
+      anthropic,
+      mcp: fakeMcp(() => ok("")),
+      messages: question,
+    });
 
     expect(result.answer).toBe("Hi");
     expect(result.stopReason).toBe("end_turn");
@@ -63,22 +73,40 @@ describe("runAgent", () => {
 
     expect(result.answer).toBe("25 days");
     expect(result.toolCalls).toEqual([
-      { name: "search_docs", input: { query: "vacation" }, isError: false, output: "vacation-policy.md: 25 days" },
+      {
+        name: "search_docs",
+        input: { query: "vacation" },
+        isError: false,
+        output: "vacation-policy.md: 25 days",
+      },
     ]);
     expect(result.usage).toEqual({ inputTokens: 20, outputTokens: 10 });
     expect(result.iterations).toBe(2);
     expect(requests[1]!.messages.at(-1)).toEqual({
       role: "user",
-      content: [{ type: "tool_result", tool_use_id: "t1", content: "vacation-policy.md: 25 days", is_error: false }],
+      content: [
+        {
+          type: "tool_result",
+          tool_use_id: "t1",
+          content: "vacation-policy.md: 25 days",
+          is_error: false,
+        },
+      ],
     });
   });
 
   it("passes isError from the tool result to the model", async () => {
     const { anthropic, requests } = fakeAnthropic([
-      { content: [toolUse("t1", "read_doc_contents", { doc_id: "nope.md" })], stop_reason: "tool_use" },
+      {
+        content: [toolUse("t1", "read_doc_contents", { doc_id: "nope.md" })],
+        stop_reason: "tool_use",
+      },
       { content: [text("No such document")], stop_reason: "end_turn" },
     ]);
-    const mcp = fakeMcp(() => ({ content: [{ type: "text", text: "Document not found" }], isError: true }));
+    const mcp = fakeMcp(() => ({
+      content: [{ type: "text", text: "Document not found" }],
+      isError: true,
+    }));
 
     const result = await runAgent({ ...base, anthropic, mcp, messages: question });
 
@@ -102,12 +130,18 @@ describe("runAgent", () => {
     expect(result.answer).toBe("Sorry");
     expect(result.toolCalls[0]!.isError).toBe(true);
     expect(requests[1]!.messages.at(-1)!.content).toEqual([
-      expect.objectContaining({ is_error: true, content: "Tool call failed: Tool made_up_tool not found" }),
+      expect.objectContaining({
+        is_error: true,
+        content: "Tool call failed: Tool made_up_tool not found",
+      }),
     ]);
   });
 
   it("stops at maxIterations and reports it instead of throwing", async () => {
-    const loop = { content: [toolUse("t", "search_docs", { query: "x" })], stop_reason: "tool_use" };
+    const loop = {
+      content: [toolUse("t", "search_docs", { query: "x" })],
+      stop_reason: "tool_use",
+    };
     const { anthropic } = fakeAnthropic([loop, loop, loop]);
 
     const result = await runAgent({
@@ -125,9 +159,16 @@ describe("runAgent", () => {
   });
 
   it("reports max_tokens so a truncated answer is visible", async () => {
-    const { anthropic } = fakeAnthropic([{ content: [text("The policy says")], stop_reason: "max_tokens" }]);
+    const { anthropic } = fakeAnthropic([
+      { content: [text("The policy says")], stop_reason: "max_tokens" },
+    ]);
 
-    const result = await runAgent({ ...base, anthropic, mcp: fakeMcp(() => ok("")), messages: question });
+    const result = await runAgent({
+      ...base,
+      anthropic,
+      mcp: fakeMcp(() => ok("")),
+      messages: question,
+    });
 
     expect(result.stopReason).toBe("max_tokens");
   });
@@ -139,7 +180,12 @@ describe("runAgent", () => {
     ]);
     const history = [...question];
 
-    const result = await runAgent({ ...base, anthropic, mcp: fakeMcp(() => ok("")), messages: history });
+    const result = await runAgent({
+      ...base,
+      anthropic,
+      mcp: fakeMcp(() => ok("")),
+      messages: history,
+    });
 
     expect(history).toEqual(question);
     expect(result.messages).toHaveLength(4);

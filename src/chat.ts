@@ -40,7 +40,9 @@ async function main() {
 
         if (result.stopReason === "max_iterations") {
           // History would end with unanswered tool results; drop this turn instead.
-          console.log(`\n(agent gave up after ${MAX_ITERATIONS} steps, question not added to history)\n`);
+          console.log(
+            `\n(agent gave up after ${MAX_ITERATIONS} steps, question not added to history)\n`,
+          );
           continue;
         }
 
@@ -54,7 +56,7 @@ async function main() {
         console.log(
           `  (${result.iterations} model calls, ${result.toolCalls.length} tool calls` +
             `${errors ? `, ${errors} failed` : ""}, ` +
-            `${result.usage.inputTokens} in / ${result.usage.outputTokens} out tokens)\n`
+            `${result.usage.inputTokens} in / ${result.usage.outputTokens} out tokens)\n`,
         );
       } catch (error) {
         console.error("error", error);

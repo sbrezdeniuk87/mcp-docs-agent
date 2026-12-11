@@ -21,10 +21,7 @@ export class FakeEmbeddingProvider implements EmbeddingProvider {
     const bytes = createHash("sha256").update(text).digest();
     // Shift 0..255 to -127.5..127.5: mixed signs like real embeddings,
     // and never exactly 0, so the norm is always > 0.
-    const raw = Array.from(
-      { length: this.dimensions },
-      (_, i) => bytes[i % bytes.length] - 127.5,
-    );
+    const raw = Array.from({ length: this.dimensions }, (_, i) => bytes[i % bytes.length] - 127.5);
     return normalize(raw);
   }
 }

@@ -29,7 +29,7 @@ const NO_USAGE: Usage = { inputTokens: 0, outputTokens: 0 };
 export async function gradeItems(
   items: AnswerRunItem[],
   judge: Judge | null,
-  onGraded?: (item: GradedItem, index: number) => void
+  onGraded?: (item: GradedItem, index: number) => void,
 ): Promise<GradedItem[]> {
   const graded: GradedItem[] = [];
   for (const [index, item] of items.entries()) {
@@ -51,7 +51,13 @@ export async function gradeItems(
       }
     }
 
-    const gradedItem: GradedItem = { ...item, code: gradeRun(item), judge: verdict, judgeError, judgeUsage };
+    const gradedItem: GradedItem = {
+      ...item,
+      code: gradeRun(item),
+      judge: verdict,
+      judgeError,
+      judgeUsage,
+    };
     graded.push(gradedItem);
     onGraded?.(gradedItem, index);
   }
@@ -70,8 +76,11 @@ function rate<T>(items: T[], predicate: (item: T) => boolean): number | null {
 
 function sumUsage(usages: Usage[]): Usage {
   return usages.reduce(
-    (acc, u) => ({ inputTokens: acc.inputTokens + u.inputTokens, outputTokens: acc.outputTokens + u.outputTokens }),
-    NO_USAGE
+    (acc, u) => ({
+      inputTokens: acc.inputTokens + u.inputTokens,
+      outputTokens: acc.outputTokens + u.outputTokens,
+    }),
+    NO_USAGE,
   );
 }
 
@@ -86,14 +95,19 @@ function groupStats(items: GradedItem[]) {
   };
 }
 
-export function buildAnswerReport(items: GradedItem[], models: { agent: string; judge: string | null }) {
+export function buildAnswerReport(
+  items: GradedItem[],
+  models: { agent: string; judge: string | null },
+) {
   const answerable = items.filter((i) => !i.shouldRefuse);
   const noAnswer = items.filter((i) => i.shouldRefuse);
   const judgedAnswerable = answerable.filter((i) => i.judge);
   const judgedNoAnswer = noAnswer.filter((i) => i.judge);
 
   const tags = [...new Set(items.flatMap((i) => i.tags))].sort();
-  const byTag = Object.fromEntries(tags.map((tag) => [tag, groupStats(items.filter((i) => i.tags.includes(tag)))]));
+  const byTag = Object.fromEntries(
+    tags.map((tag) => [tag, groupStats(items.filter((i) => i.tags.includes(tag)))]),
+  );
 
   const agentUsage = sumUsage(items.map((i) => i.usage));
   const judgeUsage = sumUsage(items.map((i) => i.judgeUsage));
@@ -150,10 +164,16 @@ const usd = (n: number | null) => (n === null ? "unknown price" : `$${n.toFixed(
 
 export function printGradedItem(item: GradedItem): void {
   const j = item.judge;
-  const scores = j ? `F${j.faithfulness} C${j.correctness}${j.refused ? " refused" : ""}` : `judge: ${item.judgeError}`;
-  const expect = item.shouldRefuse ? "should refuse" : `cited ${fmt(item.code.citedExpectedDocs, 1)}`;
+  const scores = j
+    ? `F${j.faithfulness} C${j.correctness}${j.refused ? " refused" : ""}`
+    : `judge: ${item.judgeError}`;
+  const expect = item.shouldRefuse
+    ? "should refuse"
+    : `cited ${fmt(item.code.citedExpectedDocs, 1)}`;
   const flag =
-    j && (j.correctness <= 3 || j.faithfulness <= 3 || j.refused !== item.shouldRefuse) ? "  <-- check" : "";
+    j && (j.correctness <= 3 || j.faithfulness <= 3 || j.refused !== item.shouldRefuse)
+      ? "  <-- check"
+      : "";
   console.log(`  ${item.id.padEnd(4)} ${scores.padEnd(20)} ${expect}${flag}`);
 }
 
@@ -163,11 +183,11 @@ export function printAnswerReport(report: AnswerReport): void {
   console.log(`\nAnswerable (${a.questions} q)`);
   console.log(
     `  correctness ${fmt(a.correctness)}  faithfulness ${fmt(a.faithfulness)}  ` +
-      `correct (C>=4) ${pct(a.correctRate)}  faithful (F>=4) ${pct(a.faithfulRate)}  false refusals ${a.falseRefusals}`
+      `correct (C>=4) ${pct(a.correctRate)}  faithful (F>=4) ${pct(a.faithfulRate)}  false refusals ${a.falseRefusals}`,
   );
   console.log(
     `  completed ${pct(a.completedRate)}  called search ${pct(a.calledSearchRate)}  ` +
-      `retrieved expected doc ${pct(a.retrievedExpectedDocs)}  cited expected doc ${pct(a.citedExpectedDocs)}`
+      `retrieved expected doc ${pct(a.retrievedExpectedDocs)}  cited expected doc ${pct(a.citedExpectedDocs)}`,
   );
   console.log(`No answer in docs (${n.questions} q)`);
   console.log(`  refusal rate ${pct(n.refusalRate)}  faithfulness ${fmt(n.faithfulness)}`);
@@ -175,7 +195,7 @@ export function printAnswerReport(report: AnswerReport): void {
   console.log("\nBy tag (correctness on answerable, faithfulness, refused)");
   for (const [tag, s] of Object.entries(report.byTag)) {
     console.log(
-      `  ${tag.padEnd(12)} (${String(s.questions).padStart(2)} q)  C ${fmt(s.correctness)}  F ${fmt(s.faithfulness)}  refused ${pct(s.refusedRate)}`
+      `  ${tag.padEnd(12)} (${String(s.questions).padStart(2)} q)  C ${fmt(s.correctness)}  F ${fmt(s.faithfulness)}  refused ${pct(s.refusedRate)}`,
     );
   }
 
@@ -183,11 +203,11 @@ export function printAnswerReport(report: AnswerReport): void {
   const c = report.cost;
   console.log(
     `\nRuns: ${r.runErrors} run errors, ${r.judgeErrors} judge errors, ${r.toolErrors} tool errors, ` +
-      `${fmt(r.meanIterations, 1)} model calls per question`
+      `${fmt(r.meanIterations, 1)} model calls per question`,
   );
   console.log(
     `Cost: agent ${c.agentModel} ${c.agentUsage.inputTokens}+${c.agentUsage.outputTokens} tok ${usd(c.agentUsd)} ` +
       `(${usd(c.agentUsdPerQuestion)}/question); judge ${c.judgeModel ?? "off"} ` +
-      `${c.judgeUsage.inputTokens}+${c.judgeUsage.outputTokens} tok ${usd(c.judgeUsd)}; total ${usd(c.totalUsd)}`
+      `${c.judgeUsage.inputTokens}+${c.judgeUsage.outputTokens} tok ${usd(c.judgeUsd)}; total ${usd(c.totalUsd)}`,
   );
 }

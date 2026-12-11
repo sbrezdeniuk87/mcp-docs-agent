@@ -1,10 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { buildAnswerReport, gradeItems, type AnswerRunItem, type GradedItem } from "../evals/answer-grading.js";
+import {
+  buildAnswerReport,
+  gradeItems,
+  type AnswerRunItem,
+  type GradedItem,
+} from "../evals/answer-grading.js";
 import { compareWithJudge } from "../evals/agreement.js";
 import type { Judge, JudgeVerdict } from "../evals/judge.js";
 import { costUsd } from "../evals/pricing.js";
 
-const SEARCH = { name: "search_docs", input: {}, isError: false, output: "[1] a.md (chunk 0, score 0.5)\ntext" };
+const SEARCH = {
+  name: "search_docs",
+  input: {},
+  isError: false,
+  output: "[1] a.md (chunk 0, score 0.5)\ntext",
+};
 
 function runItem(id: string, overrides: Partial<AnswerRunItem> = {}): AnswerRunItem {
   return {
@@ -54,7 +64,10 @@ describe("gradeItems", () => {
   });
 
   it("does not judge a failed run", async () => {
-    const graded = await gradeItems([runItem("q1", { error: "API down", stopReason: "error" })], fakeJudge({}));
+    const graded = await gradeItems(
+      [runItem("q1", { error: "API down", stopReason: "error" })],
+      fakeJudge({}),
+    );
     expect(graded[0]!.judgeError).toBe("run failed, nothing to judge");
   });
 });
@@ -64,7 +77,12 @@ describe("buildAnswerReport", () => {
     const items = [
       runItem("q1"),
       runItem("q2"),
-      runItem("q3", { shouldRefuse: true, expectedDocIds: [], expectedFacts: [], tags: ["no-answer"] }),
+      runItem("q3", {
+        shouldRefuse: true,
+        expectedDocIds: [],
+        expectedFacts: [],
+        tags: ["no-answer"],
+      }),
     ];
     const graded = await gradeItems(
       items,
@@ -75,7 +93,10 @@ describe("buildAnswerReport", () => {
       }),
     );
 
-    const report = buildAnswerReport(graded, { agent: "claude-haiku-5-5", judge: "claude-opus-5-5" });
+    const report = buildAnswerReport(graded, {
+      agent: "claude-haiku-5-5",
+      judge: "claude-opus-5-5",
+    });
 
     expect(report.answerable.questions).toBe(2);
     expect(report.answerable.correctness).toBe(3);
@@ -84,7 +105,9 @@ describe("buildAnswerReport", () => {
     expect(report.answerable.citedExpectedDocs).toBe(1);
     expect(report.noAnswer.refusalRate).toBe(1);
     expect(report.byTag["no-answer"]!.correctness).toBeNull();
-    expect(report.cost.agentUsd).toBeCloseTo(costUsd("claude-haiku-5-5", { inputTokens: 3000, outputTokens: 300 })!);
+    expect(report.cost.agentUsd).toBeCloseTo(
+      costUsd("claude-haiku-5-5", { inputTokens: 3000, outputTokens: 300 })!,
+    );
   });
 });
 
@@ -98,10 +121,7 @@ describe("compareWithJudge", () => {
         { id: "q2", faithfulness: 5, correctness: 4, refused: false },
         { id: "q3", faithfulness: 5, correctness: 5, refused: true },
       ],
-      [
-        graded("q1", verdict({ faithfulness: 4 })),
-        graded("q2", verdict({ correctness: 4 })),
-      ],
+      [graded("q1", verdict({ faithfulness: 4 })), graded("q2", verdict({ correctness: 4 }))],
     );
 
     expect(result.compared).toBe(2);
@@ -117,7 +137,9 @@ describe("compareWithJudge", () => {
 
 describe("costUsd", () => {
   it("prices known models and returns null for unknown ones", () => {
-    expect(costUsd("claude-haiku-5-5", { inputTokens: 1_000_000, outputTokens: 1_000_000 })).toBeCloseTo(0.6);
+    expect(
+      costUsd("claude-haiku-5-5", { inputTokens: 1_000_000, outputTokens: 1_000_000 }),
+    ).toBeCloseTo(0.6);
     expect(costUsd("some-model", { inputTokens: 1, outputTokens: 1 })).toBeNull();
   });
 });

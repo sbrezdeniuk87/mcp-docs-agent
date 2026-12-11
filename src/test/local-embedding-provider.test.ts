@@ -7,8 +7,7 @@ import { LocalEmbeddingProvider } from "../local-embedding-provider.js";
 const runModelTests = process.env.RUN_MODEL_TESTS === "1";
 
 // Vectors are normalized, so cosine similarity is just the dot product.
-const similarity = (a: Embedding, b: Embedding) =>
-  a.reduce((sum, x, i) => sum + x * b[i], 0);
+const similarity = (a: Embedding, b: Embedding) => a.reduce((sum, x, i) => sum + x * b[i], 0);
 
 describe.skipIf(!runModelTests)("LocalEmbeddingProvider (real model)", () => {
   const provider = new LocalEmbeddingProvider();
@@ -38,9 +37,7 @@ describe.skipIf(!runModelTests)("LocalEmbeddingProvider (real model)", () => {
         "How to rollback a deploy",
       ]);
 
-      expect(similarity(question, related)).toBeGreaterThan(
-        similarity(question, unrelated),
-      );
+      expect(similarity(question, related)).toBeGreaterThan(similarity(question, unrelated));
     },
     TIMEOUT,
   );

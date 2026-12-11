@@ -21,7 +21,7 @@ export class MCPClient {
   }
 
   async callTool(name: string, args: Record<string, unknown>) {
-    return await this.client.callTool({name, arguments: args}) as CallToolResult;
+    return (await this.client.callTool({ name, arguments: args })) as CallToolResult;
   }
 
   async listPrompts() {
@@ -30,24 +30,23 @@ export class MCPClient {
   }
 
   async getPrompt(name: string, args: Record<string, string>) {
-    const result = await this.client.getPrompt({name, arguments: args});
+    const result = await this.client.getPrompt({ name, arguments: args });
     return result.messages;
   }
 
   async readResource(uri: string) {
-    const result = await this.client.readResource({uri});
-    const resource = result.contents[0]
+    const result = await this.client.readResource({ uri });
+    const resource = result.contents[0];
 
-    if(!resource || !("text" in resource)) {
-      throw new Error(`Resource ${uri} is empty or not a text resource`);      
+    if (!resource || !("text" in resource)) {
+      throw new Error(`Resource ${uri} is empty or not a text resource`);
     }
 
-    if(resource.mimeType === "application/json") {
-      return JSON.parse(resource.text)
+    if (resource.mimeType === "application/json") {
+      return JSON.parse(resource.text);
     }
 
     return resource.text;
-
   }
 
   async close() {

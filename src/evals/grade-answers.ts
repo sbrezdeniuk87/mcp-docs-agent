@@ -21,10 +21,14 @@ async function main() {
     },
   });
   const file = positionals[0];
-  if (!file) throw new Error("Usage: npm run eval:grade -- <answers run file> [--judge-model m] [--no-judge]");
+  if (!file)
+    throw new Error(
+      "Usage: npm run eval:grade -- <answers run file> [--judge-model m] [--no-judge]",
+    );
 
   const run = JSON.parse(await readFile(file, "utf8")) as SavedAnswerRun;
-  if (run.kind !== "answer-run") throw new Error(`${file} is not an answer run (kind=${String(run.kind)})`);
+  if (run.kind !== "answer-run")
+    throw new Error(`${file} is not an answer run (kind=${String(run.kind)})`);
   // Runs saved before the system-prompt option existed had no system prompt.
   run.options.system ??= null;
 

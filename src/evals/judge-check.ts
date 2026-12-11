@@ -19,7 +19,8 @@ async function main() {
     judge: { model: string; promptVersion: string } | null;
     items: GradedItem[];
   };
-  if (graded.kind !== "graded-run" || !graded.judge) throw new Error(`${file} is not a judged graded run`);
+  if (graded.kind !== "graded-run" || !graded.judge)
+    throw new Error(`${file} is not a judged graded run`);
 
   const labels = await loadHumanLabels();
   // Labels describe specific answer texts: comparing them with another run's answers is meaningless.
@@ -28,12 +29,14 @@ async function main() {
   }
 
   const result = compareWithJudge(labels.labels, graded.items);
-  console.log(`Judge ${graded.judge.model} (prompt ${graded.judge.promptVersion}) vs ${labels.labeler}: ${result.compared} answers`);
+  console.log(
+    `Judge ${graded.judge.model} (prompt ${graded.judge.promptVersion}) vs ${labels.labeler}: ${result.compared} answers`,
+  );
   if (result.missing.length) console.log(`  not judged: ${result.missing.join(", ")}`);
   for (const field of ["faithfulness", "correctness"] as const) {
     const s = result[field];
     console.log(
-      `  ${field.padEnd(13)} exact ${pct(s.exact)}  within 1 ${pct(s.within1)}  mean |diff| ${num(s.meanAbsDiff)}  bias (judge - human) ${num(s.bias)}`
+      `  ${field.padEnd(13)} exact ${pct(s.exact)}  within 1 ${pct(s.within1)}  mean |diff| ${num(s.meanAbsDiff)}  bias (judge - human) ${num(s.bias)}`,
     );
   }
   console.log(`  refused       agreement ${pct(result.refusedAgreement)}`);

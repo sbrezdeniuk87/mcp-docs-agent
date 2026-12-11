@@ -16,14 +16,14 @@ export async function replaceChunks(
   try {
     await client.query("BEGIN");
     await client.query("DELETE FROM chunks WHERE document_id = $1", [documentId]);
-    
+
     for (let i = 0; i < chunks.length; i++) {
       await client.query(
         "INSERT INTO chunks (document_id, chunk_index, content, embedding) VALUES ($1, $2, $3, $4::vector)",
-        [documentId, i, chunks[i], JSON.stringify(embeddings[i])]
+        [documentId, i, chunks[i], JSON.stringify(embeddings[i])],
       );
     }
-        
+
     await client.query("COMMIT");
   } catch (err) {
     await client.query("ROLLBACK");
@@ -56,7 +56,7 @@ export async function searchChunks(embedding: Embedding, k: number): Promise<Chu
       WHERE embedding IS NOT NULL
       ORDER BY embedding <=> $1::vector
       LIMIT $2`,
-    [JSON.stringify(embedding), k]
+    [JSON.stringify(embedding), k],
   );
 
   return result.rows;
@@ -76,7 +76,7 @@ export async function getChunkStats(): Promise<ChunkStats> {
             count(DISTINCT document_id)::int       AS documents,
             coalesce(round(avg(length(content))), 0)::int AS "avgChars",
             coalesce(max(length(content)), 0)::int AS "maxChars"
-       FROM chunks`
+       FROM chunks`,
   );
   return result.rows[0]!;
 }
