@@ -1,0 +1,6 @@
+dist
+node_modules
+evals/results
+package-lock.json
+*.md
+evals/*.json
