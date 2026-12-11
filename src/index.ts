@@ -151,12 +151,15 @@ server.registerTool(
     const isCreated = await createDocument(doc_id, content);
 
     if (!isCreated) {
-      return { content: [{ type: "text", text: `Document ${doc_id} already exists` }], isError: true };
+      return {
+        content: [{ type: "text", text: `Document ${doc_id} already exists` }],
+        isError: true,
+      };
     }
 
     const note = await reindexAfterWrite(doc_id);
     return { content: [{ type: "text", text: `Created ${doc_id}${note}` }] };
-  }
+  },
 );
 
 server.registerResource(
@@ -166,7 +169,9 @@ server.registerResource(
   async (uri) => {
     const ids = await listDocumentIds();
 
-    return {contents: [{ uri: uri.href, mimeType: "application/json", text: JSON.stringify(ids) }]}
+    return {
+      contents: [{ uri: uri.href, mimeType: "application/json", text: JSON.stringify(ids) }],
+    };
   },
 );
 
@@ -176,7 +181,7 @@ server.registerResource(
   { title: "Document", description: "Contents of a single document", mimeType: "text/plain" },
   async (uri, { doc_id }) => {
     const content = await getDocument(String(doc_id));
-    
+
     return { contents: [{ uri: uri.href, mimeType: "text/plain", text: content ?? "Not found" }] };
   },
 );

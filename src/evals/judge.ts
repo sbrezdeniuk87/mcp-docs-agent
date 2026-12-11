@@ -1,5 +1,5 @@
 // Model-based grader (LLM as judge): faithfulness, correctness, refusal.
-import Anthropic from "@anthropic-ai/sdk";
+import type Anthropic from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { z } from "zod";
 
@@ -36,7 +36,13 @@ export function retrievedText(toolCalls: ToolCallRecord[]): string[] {
   return toolCalls.filter((call) => !call.isError && call.output.trim()).map((call) => call.output);
 }
 
-export function createJudge({ anthropic, model = DEFAULT_JUDGE_MODEL }: { anthropic: Anthropic; model?: string }) {
+export function createJudge({
+  anthropic,
+  model = DEFAULT_JUDGE_MODEL,
+}: {
+  anthropic: Anthropic;
+  model?: string;
+}) {
   return {
     model,
     async judge(run: JudgeableRun): Promise<JudgeResult> {
@@ -59,11 +65,18 @@ export function createJudge({ anthropic, model = DEFAULT_JUDGE_MODEL }: { anthro
         ],
       });
 
-      const usage = { inputTokens: response.usage.input_tokens, outputTokens: response.usage.output_tokens };
+      const usage = {
+        inputTokens: response.usage.input_tokens,
+        outputTokens: response.usage.output_tokens,
+      };
       // No server-side model fallback on purpose: a different model silently grading
       // some items would make scores incomparable. A refusal is recorded instead.
       if (response.stop_reason !== "end_turn" || !response.parsed_output) {
-        return { verdict: null, usage, error: `judge stopped with ${response.stop_reason}, no parsed verdict` };
+        return {
+          verdict: null,
+          usage,
+          error: `judge stopped with ${response.stop_reason}, no parsed verdict`,
+        };
       }
       return { verdict: response.parsed_output, usage, error: null };
     },

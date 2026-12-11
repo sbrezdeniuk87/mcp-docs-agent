@@ -1,13 +1,7 @@
 import { describe, it, expect } from "vitest";
 import type { ChunkMatch } from "../chunks.js";
 import type { RankedDoc } from "../evals/metrics.js";
-import {
-  dedupeByDocument,
-  hitAtK,
-  recallAtK,
-  reciprocalRank,
-  mean,
-} from "../evals/metrics.js";
+import { dedupeByDocument, hitAtK, recallAtK, reciprocalRank, mean } from "../evals/metrics.js";
 
 /** Test helper: builds a ChunkMatch with only the fields metrics care about. */
 function match(documentId: string, score: number, chunkIndex = 0): ChunkMatch {

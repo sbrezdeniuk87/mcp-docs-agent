@@ -70,9 +70,7 @@ function maxUnitLength({ maxChars, overlap }: ChunkOptions): number {
   const reserved = overlap > 0 ? overlap + PARAGRAPH_SEPARATOR.length : 0;
   const unitMax = maxChars - reserved;
   if (unitMax < 1) {
-    throw new RangeError(
-      `overlap (${overlap}) is too large for maxChars (${maxChars})`,
-    );
+    throw new RangeError(`overlap (${overlap}) is too large for maxChars (${maxChars})`);
   }
   return unitMax;
 }

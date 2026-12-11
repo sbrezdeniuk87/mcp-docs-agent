@@ -20,7 +20,7 @@ export const humanLabelsSchema = z.object({
         correctness: score,
         refused: z.boolean(),
         note: z.string().optional(),
-      })
+      }),
     )
     .min(1),
 });
@@ -34,7 +34,12 @@ export async function loadHumanLabels(url: URL = HUMAN_LABELS_URL): Promise<Huma
 
 type ScoreField = "faithfulness" | "correctness";
 
-export type Disagreement = { id: string; field: ScoreField | "refused"; human: number | boolean; judge: number | boolean };
+export type Disagreement = {
+  id: string;
+  field: ScoreField | "refused";
+  human: number | boolean;
+  judge: number | boolean;
+};
 
 function scoreAgreement(pairs: { human: number; judge: number }[]) {
   const n = pairs.length;
@@ -67,7 +72,12 @@ export function compareWithJudge(labels: Label[], graded: GradedItem[]) {
       }
     }
     if (label.refused !== judge.refused) {
-      disagreements.push({ id: label.id, field: "refused", human: label.refused, judge: judge.refused });
+      disagreements.push({
+        id: label.id,
+        field: "refused",
+        human: label.refused,
+        judge: judge.refused,
+      });
     }
   }
 
@@ -75,9 +85,15 @@ export function compareWithJudge(labels: Label[], graded: GradedItem[]) {
   return {
     compared: n,
     missing,
-    faithfulness: scoreAgreement(pairs.map((p) => ({ human: p.label.faithfulness, judge: p.judge.faithfulness }))),
-    correctness: scoreAgreement(pairs.map((p) => ({ human: p.label.correctness, judge: p.judge.correctness }))),
-    refusedAgreement: n ? pairs.filter((p) => p.label.refused === p.judge.refused).length / n : null,
+    faithfulness: scoreAgreement(
+      pairs.map((p) => ({ human: p.label.faithfulness, judge: p.judge.faithfulness })),
+    ),
+    correctness: scoreAgreement(
+      pairs.map((p) => ({ human: p.label.correctness, judge: p.judge.correctness })),
+    ),
+    refusedAgreement: n
+      ? pairs.filter((p) => p.label.refused === p.judge.refused).length / n
+      : null,
     disagreements,
   };
 }

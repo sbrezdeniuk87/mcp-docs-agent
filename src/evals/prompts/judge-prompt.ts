@@ -36,7 +36,12 @@ export type JudgeInput = {
   answer: string;
 };
 
-export function buildJudgeUserMessage({ question, expectedFacts, retrievedText, answer }: JudgeInput): string {
+export function buildJudgeUserMessage({
+  question,
+  expectedFacts,
+  retrievedText,
+  answer,
+}: JudgeInput): string {
   const facts =
     expectedFacts.length > 0
       ? expectedFacts.map((fact, i) => `${i + 1}. ${fact}`).join("\n")

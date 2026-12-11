@@ -1,0 +1,8 @@
+{
+  // Type-checks everything under src, including tests (the build config excludes src/test).
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true
+  },
+  "exclude": ["node_modules", "dist"]
+}

@@ -122,7 +122,7 @@ export async function runAgent({
 async function callToolSafely(
   mcp: MCPClient,
   name: string,
-  input: unknown
+  input: unknown,
 ): Promise<{ text: string; isError: boolean }> {
   try {
     const result = await mcp.callTool(name, input as Record<string, unknown>);

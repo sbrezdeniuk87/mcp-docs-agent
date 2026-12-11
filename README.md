@@ -1,5 +1,7 @@
 # docs-server: MCP server with RAG over Postgres + pgvector
 
+[![CI](https://github.com/sbrezdeniuk87/mcp-docs-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/sbrezdeniuk87/mcp-docs-agent/actions/workflows/ci.yml)
+
 A TypeScript [MCP](https://modelcontextprotocol.io) server that stores documents in Postgres,
 indexes them with local embeddings (pgvector) and exposes semantic search to an LLM. Comes with
 its own MCP client, an interactive Claude chat with a tool-use agent loop, and a retrieval
@@ -44,6 +46,9 @@ The first start downloads the embedding model and indexes all documents.
 | `npm run inspect` | MCP Inspector in the browser |
 | `npm test` | Fast unit tests (fake embeddings, no DB) |
 | `npm run test:model` | Tests with the real embedding model |
+| `npm run lint` / `npm run lint:fix` | Lint with oxlint |
+| `npm run format` / `npm run format:check` | Format / check formatting with Prettier |
+| `npm run typecheck` | `tsc` without emitting, including tests |
 | `npm run smoke` | Calls every MCP primitive once; cleans up the document it creates |
 | `npm run eval:retrieval` | Retrieval evals (see below) |
 | `npm run eval:answers` | Answer-quality evals: agent + graders + LLM judge (see below) |

@@ -12,9 +12,7 @@ describe("chunkText", () => {
   it("returns a single chunk when text fits into maxChars", () => {
     const text = "Short paragraph.\n\nAnother short one.";
 
-    expect(chunkText(text, options)).toEqual([
-      "Short paragraph.\n\nAnother short one.",
-    ]);
+    expect(chunkText(text, options)).toEqual(["Short paragraph.\n\nAnother short one."]);
   });
 
   it("splits paragraphs into several chunks within maxChars", () => {

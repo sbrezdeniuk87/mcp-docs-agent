@@ -74,7 +74,7 @@ function selectItems(dataset: AnswerEvalItem[], options: Options): AnswerEvalIte
 async function runItem(
   item: AnswerEvalItem,
   deps: { anthropic: Anthropic; mcp: MCPClient; tools: Anthropic.Tool[] },
-  options: Options
+  options: Options,
 ): Promise<AnswerRunItem> {
   const started = Date.now();
   try {
@@ -113,12 +113,13 @@ async function runItem(
 }
 
 function printItem(r: AnswerRunItem, index: number, total: number): void {
-  const tools = r.toolCalls.map((c) => (c.isError ? `${c.name}!` : c.name)).join(", ") || "no tools";
+  const tools =
+    r.toolCalls.map((c) => (c.isError ? `${c.name}!` : c.name)).join(", ") || "no tools";
   const status = r.error ? `ERROR ${r.error}` : r.stopReason;
   const preview = r.answer.replace(/\s+/g, " ").slice(0, 90);
   console.log(
     `[${String(index + 1).padStart(2)}/${total}] ${r.id} ${status} | ${r.iterations} calls | ${tools} | ` +
-      `${r.usage.inputTokens}+${r.usage.outputTokens} tok | ${(r.durationMs / 1000).toFixed(1)}s`
+      `${r.usage.inputTokens}+${r.usage.outputTokens} tok | ${(r.durationMs / 1000).toFixed(1)}s`,
   );
   console.log(`         ${preview}${r.answer.length > 90 ? "…" : ""}`);
 }
@@ -158,7 +159,7 @@ async function main() {
     const tools = toAnthropicTools(await mcp.listTools());
     console.log(
       `Model ${options.model}, ${items.length} questions, maxIterations ${options.maxIterations}, ` +
-        `system prompt ${options.system ? "on" : "off"}\n`
+        `system prompt ${options.system ? "on" : "off"}\n`,
     );
 
     // Sequential on purpose: predictable rate-limit behaviour and readable progress;

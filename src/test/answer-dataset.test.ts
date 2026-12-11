@@ -16,7 +16,12 @@ describe("evals/answers.json", () => {
     // self-contained. This test is the price of the copy: it catches drift.
     const answers = await loadAnswerDataset();
     const retrieval = JSON.parse(await readFile(RETRIEVAL_URL, "utf8")) as RetrievalItem[];
-    const pick = ({ id, question, expectedDocIds, tags }: RetrievalItem) => ({ id, question, expectedDocIds, tags });
+    const pick = ({ id, question, expectedDocIds, tags }: RetrievalItem) => ({
+      id,
+      question,
+      expectedDocIds,
+      tags,
+    });
 
     expect(answers.map(pick)).toEqual(retrieval.map(pick));
   });
@@ -39,7 +44,13 @@ describe("answerDatasetSchema", () => {
   };
 
   it("accepts a consistent answerable and refusal item", () => {
-    const refusal = { ...valid, id: "q2", expectedDocIds: [], shouldRefuse: true, expectedFacts: [] };
+    const refusal = {
+      ...valid,
+      id: "q2",
+      expectedDocIds: [],
+      shouldRefuse: true,
+      expectedFacts: [],
+    };
 
     expect(answerDatasetSchema.safeParse([valid, refusal]).success).toBe(true);
   });
