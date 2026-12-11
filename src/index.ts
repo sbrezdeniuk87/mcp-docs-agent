@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
@@ -8,6 +9,8 @@ import type { ChunkMatch } from "./chunks.js";
 import { createIndexer } from "./indexer.js";
 import { LocalEmbeddingProvider } from "./local-embedding-provider.js";
 import { createSearcher } from "./searcher.js";
+import { insertAuditEntry } from "./audit-log.js";
+import { createToolAuditor } from "./tool-audit.js";
 
 // Composition root: the only place that knows which embedding model is used.
 // all-MiniLM-L6-v2 truncates input at 256 tokens (~1000 chars of English),
@@ -22,6 +25,10 @@ const indexer = createIndexer({
   chunkOptions: { maxChars: 400, overlap: 50 },
 });
 const searcher = createSearcher({ provider: embeddingProvider });
+
+// Every tool handler is wrapped with audited(): the log is written on the server,
+// so calls from any client (our chat, Claude Desktop, Inspector) are recorded.
+const audited = createToolAuditor({ write: insertAuditEntry, fallbackSessionId: randomUUID() });
 
 /**
  * Re-indexes a document after a write. The document itself is already saved
@@ -74,8 +81,9 @@ server.registerTool(
       query: z.string().min(1).describe("What to look for, in natural language, in English"),
       k: z.number().int().min(1).max(20).default(5).describe("How many passages to return"),
     },
+    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   },
-  async ({ query, k }) => {
+  audited("search_docs", async ({ query, k }) => {
     const matches = await searcher.search(query, k);
 
     if (matches.length === 0) {
@@ -83,7 +91,7 @@ server.registerTool(
     }
 
     return { content: [{ type: "text", text: formatMatches(matches) }] };
-  },
+  }),
 );
 
 server.registerTool(
@@ -92,14 +100,15 @@ server.registerTool(
     title: "Read document",
     description: "Read the contents of a document by its id",
     inputSchema: { doc_id: z.string().describe("Document id, e.g. plan.md") },
+    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   },
-  async ({ doc_id }) => {
+  audited("read_doc_contents", async ({ doc_id }) => {
     const content = await getDocument(doc_id);
     if (content === null) {
       return { content: [{ type: "text", text: `Document ${doc_id} not found` }], isError: true };
     }
     return { content: [{ type: "text", text: content }] };
-  },
+  }),
 );
 
 server.registerTool(
@@ -112,8 +121,16 @@ server.registerTool(
       oldStr: z.string().min(1).describe("Exact text to replace"),
       newStr: z.string().describe("Replacement text"),
     },
+    // Destructive: overwrites existing text. Not idempotent: if newStr contains oldStr,
+    // a repeated call changes the document again.
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
   },
-  async ({ doc_id, oldStr, newStr }) => {
+  audited("edit_document", async ({ doc_id, oldStr, newStr }) => {
     const result = await updateDocument(doc_id, oldStr, newStr);
 
     switch (result) {
@@ -134,7 +151,7 @@ server.registerTool(
           isError: true,
         };
     }
-  },
+  }),
 );
 
 server.registerTool(
@@ -146,8 +163,16 @@ server.registerTool(
       doc_id: z.string().describe("Id of the new document, e.g. todo.md"),
       content: z.string().describe("Initial content of the document"),
     },
+    // Writes, but never overwrites (INSERT ... ON CONFLICT DO NOTHING): not destructive,
+    // and a repeated call only returns "already exists".
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
   },
-  async ({ doc_id, content }) => {
+  audited("create_doc", async ({ doc_id, content }) => {
     const isCreated = await createDocument(doc_id, content);
 
     if (!isCreated) {
@@ -159,7 +184,7 @@ server.registerTool(
 
     const note = await reindexAfterWrite(doc_id);
     return { content: [{ type: "text", text: `Created ${doc_id}${note}` }] };
-  },
+  }),
 );
 
 server.registerResource(
