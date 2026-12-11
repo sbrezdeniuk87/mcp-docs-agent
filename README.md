@@ -18,10 +18,21 @@ eval suite that chose the chunking settings.
 | Resource | `docs://documents`, `docs://documents/{doc_id}` | Document list / one document | |
 | Prompt | `format`, `summarize` | Reusable prompts for a document | |
 
-**RAG pipeline:** document → chunker (paragraphs → sentences → chars, 400 chars, 50 overlap) →
-local embeddings (`Xenova/all-MiniLM-L6-v2`, 384 dims, no API calls) → `chunks` table with an
-HNSW cosine index → `search_docs` embeds the query and returns the nearest chunks.
+**RAG pipeline:** document → chunker (paragraphs → sentences → chars, 400 chars, 50 overlap
+starting at a sentence boundary) → local embeddings (`Xenova/all-MiniLM-L6-v2`, 384 dims, no API
+calls) → `chunks` table with an HNSW cosine index (and a generated `tsvector` with a GIN index for
+keyword search) → `search_docs` embeds the query and returns the nearest chunks.
 Re-indexing a document replaces its chunks in one transaction.
+
+Search is configurable through `.env`, all measured in [`evals/README.md`](evals/README.md):
+
+| Variable | Default | |
+|---|---|---|
+| `SEARCH_MODE` | `vector` | `vector`, `keyword` (Postgres full-text) or `hybrid` (both, Reciprocal Rank Fusion) |
+| `SEARCH_RERANK` | off | `1`: re-order the top 20 chunks with a local cross-encoder (`ms-marco-MiniLM-L-6-v2`, ~50× latency) |
+
+Existing database: `docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < db/06-chunks-full-text.sql`
+(the server refuses to start without the column).
 
 ## Stack
 
@@ -52,6 +63,7 @@ The first start downloads the embedding model and indexes all documents.
 | `npm run smoke` | Calls every MCP primitive once; cleans up the document it creates |
 | `npm run eval:retrieval` | Retrieval evals (see below) |
 | `npm run eval:answers` | Answer-quality evals: agent + graders + LLM judge (see below) |
+| `npm run eval:compare -- <a> <b>` | Which questions changed rank between two retrieval runs (+ sign test) |
 
 ## Human-in-the-loop and audit log
 
@@ -179,25 +191,36 @@ claude mcp add docs-server --env DATABASE_URL=postgres://... -- node /FULL/PATH/
 
 ## Evaluation
 
-Retrieval quality is measured, not guessed: 31 questions over 11 documents (paraphrases,
-details inside long documents, confusable documents, multi-document and no-answer questions),
-with hit@k, recall@k and MRR at the document level.
+Retrieval quality is measured, not guessed: 36 questions over 11 documents (paraphrases,
+details inside long documents, confusable documents, exact terms, multi-document and no-answer
+questions), with hit@k, recall@k and MRR at the document level, and a held-out split: settings
+are chosen on one half and reported on the other.
 
-| Chunk size / overlap | hit@1 | MRR |
+| Chunk size / overlap (sentence boundary) | tune MRR | **held-out test: hit@1 / MRR** |
 |---|---|---|
-| 250 / 30 | 0.821 | 0.896 |
-| **400 / 50 (default)** | **0.857** | **0.923** |
-| 800 / 100 | 0.714 | 0.840 |
-| 1200 / 150 | 0.750 | 0.852 |
+| 250 / 30 | 0.902 | 0.750 / 0.846 |
+| **400 / 50 (default)** | **0.931** | **0.875 / 0.919** |
+| 800 / 100 | 0.873 | 0.625 / 0.794 |
+| 1200 / 150 | 0.902 | 0.688 / 0.804 |
+
+| Search (400 / 50, held-out test) | hit@1 | MRR | latency |
+|---|---|---|---|
+| **vector (default)** | **0.875** | **0.919** | 9 ms |
+| hybrid: Postgres full-text + vector, RRF | 0.688 | 0.804 | 10 ms |
+| vector + cross-encoder re-ranker | 0.813 | 0.874 | 467 ms |
 
 - **Chunk size:** quality peaks around 400 characters: bigger chunks mix topics and dilute the
-  embedding, smaller ones make competing documents win.
+  embedding, smaller ones make competing documents win. Confirmed on the held-out half.
+- **Hybrid search and re-ranking don't pay off on this corpus.** Both win exactly where vector
+  search is weak (exact terms like "HTTP 401" or "#releases": 5/5 vs 4/5 at rank 1) and lose more
+  on paraphrased questions, which dominate here. Both are implemented and one env var away
+  (`SEARCH_MODE=hybrid`, `SEARCH_RERANK=1`) for corpora full of codes and names.
 - **No relevance threshold:** top-1 cosine scores of correct answers and of wrong / no-answer
   results overlap at every chunk size (a near-miss question scores 0.50, above the mean correct
   answer). Deciding "the documents don't answer this" is left to the LLM; the answer-quality
   evals below check that it does.
-- **Caveats:** a small dataset (one question ≈ 0.02–0.04 MRR) and settings tuned on the same set
-  they are reported on, so 400 vs 250 may be noise; the trend is the finding.
+- **Caveats:** a small dataset (one test question ≈ 0.03–0.06 MRR; differences come with a sign
+  test, and most are not significant) written by the author of the documents.
 
 **Answer quality (end to end).** The same agent loop as the chat answers every question; code-based
 graders check tool use and citations, and an LLM judge (Claude Opus 5.5, spot-checked against draft hand labels)
@@ -213,7 +236,8 @@ questions the documents can't answer. Two runs per config, Haiku 5.5 as the agen
 
 Without a system prompt Haiku pads answers with unsupported general knowledge and once skipped
 search entirely; the prompt ("search first, answer only from the documents, cite ids, say when
-they don't answer") removes that for ~$0.002 more per 31-question run.
+they don't answer") removes that for ~$0.002 more per 31-question run (measured before the
+`exact-term` questions were added).
 
 Details, per-tag results and all caveats: [`evals/README.md`](evals/README.md).
 
@@ -233,6 +257,9 @@ src/chat.ts           REPL chat, asks before non-read-only tools
 src/tool-policy.ts    needsApproval (from MCP annotations), approval status in _meta
 src/tool-audit.ts     wraps tool handlers: audit entry for every call
 src/audit-log.ts      audit log repository (SQL)
+src/searcher.ts       search modes (vector / keyword / hybrid) + optional re-rank stage
+src/ranking.ts        pure: OR tsquery, Reciprocal Rank Fusion, re-rank ordering
+src/reranker.ts, src/local-reranker.ts   Reranker interface + local cross-encoder
 src/redact.ts         masks secrets/PII before logging
 src/logger.ts         pino logger (stderr or LOG_FILE, never stdout)
 src/request-context.ts  AsyncLocalStorage: trace ids on every log line of a tool call

@@ -20,6 +20,11 @@ docker compose up -d
 npm run eval:retrieval                                   # eval the current index
 npm run eval:retrieval -- --max-chars 400 --overlap 50   # re-index with these chunks, then eval
 npm run eval:retrieval -- --k 3 --fetch 15 --label my-run
+npm run eval:retrieval -- --search hybrid --keyword-weight 0.5         # keyword + vector, RRF
+npm run eval:retrieval -- --rerank                                     # + cross-encoder re-ranker
+npm run eval:retrieval -- --split tune                                 # held-out: tune on one half,
+npm run eval:retrieval -- --split test                                 # report on the other
+npm run eval:compare -- evals/results/<before>.json evals/results/<after>.json   # per question
 ```
 
 | Flag | Default | Meaning |
@@ -27,7 +32,16 @@ npm run eval:retrieval -- --k 3 --fetch 15 --label my-run
 | `--k` | 5 | Cut-off for hit@k / recall@k, in **documents** |
 | `--fetch` | `k * 3` | Chunks requested from `search()` before dedupe by document |
 | `--max-chars`, `--overlap` | — | Re-index all documents with these chunk options first (overlap defaults to 12.5%) |
+| `--overlap-boundary` | `sentence` | With `--max-chars`: where the overlap may start (`char`, `word`, `sentence`) |
+| `--search` | `vector` | `vector`, `keyword` (Postgres full-text only) or `hybrid` (both, fused with RRF) |
+| `--keyword-weight`, `--candidates`, `--rrf-k` | 1, 30, 60 | Hybrid: weight of the keyword list, chunks per retriever before fusion, RRF constant |
+| `--rerank`, `--rerank-candidates` | off, 20 | Re-order the top N retrieved chunks with a cross-encoder |
+| `--split` | `all` | `tune` / `test`: only that half of the dataset |
 | `--label` | `chunks-<N>` / `current-index` | Suffix of the result file |
+
+Every run also reports search latency (mean / p95 / max, model load excluded).
+`npm run eval:compare -- <before> <after>` lists the questions whose rank changed and a sign
+test p-value, because at this dataset size an MRR difference is a handful of questions.
 
 Each run prints a per-question table and a summary and saves the full result
 (options, index stats, metrics, ranked docs per question) to
@@ -35,10 +49,15 @@ Each run prints a per-question table and a summary and saves the full result
 
 ### Dataset
 
-[`retrieval.json`](retrieval.json): 31 questions over 11 documents.
+[`retrieval.json`](retrieval.json): 36 questions over 11 documents (31 until Experiment 5).
 
-- 28 answerable, 3 with no answer in the corpus (`expectedDocIds: []`): two **near-miss** (same topic,
+- 33 answerable, 3 with no answer in the corpus (`expectedDocIds: []`): two **near-miss** (same topic,
   missing fact: parental leave, enterprise rate limit) and one off-topic.
+- 5 `exact-term` questions (q32–q36, added in Experiment 5) use the corpus' exact identifiers the way
+  users type them: "What does HTTP 401 mean?", "What should I post in #releases?", "Where does the
+  220 EUR hotel limit apply?". The original 31 had none, which hid the case keyword search is for.
+- `split`: every question is in `tune` or `test` (18 / 18, 17 / 16 answerable), stratified by
+  document: within each document's questions they alternate. Tune settings on `tune`, report on `test`.
 - Questions paraphrase the documents instead of reusing their words (`paraphrase`, 23 of 28).
 - `detail` questions target a fact inside a long multi-section document (14).
 - `confusable` questions are worded like another document (e.g. "first pull request" of a new hire
@@ -64,7 +83,8 @@ take several of the k slots.
 
 ### Experiment 1: chunk size
 
-`--k 5 --fetch 15`, overlap ≈ 12.5%, same dataset, all-MiniLM-L6-v2.
+`--k 5 --fetch 15`, overlap ≈ 12.5%, the 31-question dataset, character overlap, all-MiniLM-L6-v2.
+Re-checked on a held-out split in [Experiment 7](#experiment-7-held-out-check).
 
 | maxChars / overlap | chunks | avg chars | hit@1 | hit@5 | recall@5 | **MRR** |
 |---|---|---|---|---|---|---|
@@ -134,15 +154,134 @@ No-answer questions at 400/50:
   does the agent refuse on q29/q30?). Options if that is not enough: a cross-encoder re-ranker
   (scores question–passage pairs, much better calibrated than bi-encoder cosine) or hybrid search.
 
+### Experiment 4: overlap boundary
+
+The overlap used to be the last 50 characters of the previous chunk, so chunks could start
+mid-word (`"t link is valid for 30 minutes."`). `overlapBoundary` now lets it start at a word or a
+sentence (snapping only shortens the overlap, so chunks still fit). 400 / 50, vector search.
+
+| overlap starts at | chunks | 31 q: hit@1 / MRR | 36 q: hit@1 / MRR |
+|---|---|---|---|
+| character (before) | 45 | 0.857 / 0.923 | 0.848 / 0.914 |
+| word | 45 | 0.857 / 0.920 | 0.848 / 0.912 |
+| **sentence** | 44 | **0.893 / 0.936** | **0.879 / 0.925** |
+
+Per question (`eval:compare`), sentence vs character: q27 "which requests need the department head"
+2 → 1, q17 "goals for the first quarter" 3 → 5. Word vs character: only q17 3 → 4.
+
+**Conclusion: `sentence` is the new server default**, but not because of the MRR: +0.013 is one
+question up and one down (sign test p = 1.0). The reason is the text: chunks are what the LLM reads
+in `search_docs`, and a chunk that starts with a whole sentence is easier to read and quote than one
+that starts with `"t link"`. Retrieval is not worse, and the held-out check (Experiment 7) agrees.
+
+### Experiment 5: hybrid search (keyword + vector, RRF)
+
+`db/06-chunks-full-text.sql` adds a generated `tsvector` column (`english`: stemming, stop words)
+with a GIN index. Keyword search turns the question into an OR query (`toOrTsQuery`: an AND query
+of all question words matches almost nothing) ranked by `ts_rank_cd`. Hybrid fuses the top 30 of
+each retriever with Reciprocal Rank Fusion (k = 60, optional per-list weight). 36 questions,
+400 / 50 sentence.
+
+| search | hit@1 | hit@5 | MRR | exact-term (5) MRR | paraphrase (23) MRR | latency mean |
+|---|---|---|---|---|---|---|
+| **vector** | **0.879** | 1.000 | **0.925** | 0.867 | **0.943** | 8 ms |
+| keyword only | 0.576 | 0.909 | 0.704 | **1.000** | 0.619 | 2 ms |
+| hybrid, keyword weight 1 | 0.788 | 0.970 | 0.870 | **1.000** | 0.857 | 8 ms |
+| hybrid, 0.5 | 0.758 | 0.970 | 0.859 | 0.900 | 0.862 | 10 ms |
+| hybrid, 0.25 | 0.788 | 0.970 | 0.874 | 0.900 | 0.862 | 10 ms |
+| hybrid, 0.1 | 0.818 | 0.970 | 0.894 | 0.900 | 0.891 | 9 ms |
+
+On the original 31 questions alone, keyword search was better than vector on **zero** questions
+(13 worse, e.g. q04 "I woke up with a fever…" rank 1 → 7: "work", "come", "tell" match many
+chunks). That is why the 5 `exact-term` questions were added: there keyword search does win
+(5/5 at rank 1 vs 4/5 for vector: q35 "#releases" is rank 3 for vector).
+
+**Conclusion: keep vector search as the default; hybrid stays available (`SEARCH_MODE=hybrid`).**
+
+- RRF assumes both retrievers are useful. Here the keyword retriever is much weaker on the questions
+  that dominate the dataset (paraphrases), and with equal weight it pulls noise into the top ranks:
+  hybrid fixes the exact-term questions and breaks paraphrase ones, net −0.055 MRR, and hit@5 drops
+  below 1.0 for the first time (q17).
+- Lowering the keyword weight just converges to vector search: no weight beats it.
+- When hybrid would pay off: corpora with error codes, product names, ids, people's names; users who
+  type keywords instead of questions. This corpus is small, prose-like policies, queried in full
+  sentences, and the embedding model already handles most exact terms.
+- Weights were tried on the full set (tuning on the test set again); the held-out check below
+  compares the configs on the half no weight was chosen on.
+
+### Experiment 6: cross-encoder re-ranker
+
+The bi-encoder embeds question and chunk separately and compares vectors: it measures topic
+similarity. A cross-encoder reads question and chunk together and scores "does this passage
+answer this question" (`Xenova/ms-marco-MiniLM-L-6-v2`, 22M parameters, local ONNX via
+transformers.js). It re-orders the top 20 retrieved chunks. 36 questions, 400 / 50 sentence.
+
+| | hit@1 | hit@5 | MRR | exact-term | confusable (2) | short-doc (6) | paraphrase | latency mean / p95 |
+|---|---|---|---|---|---|---|---|---|
+| vector | 0.879 | 1.000 | 0.925 | 0.867 | 0.750 | 0.756 | 0.943 | 8 / 11 ms |
+| vector + re-rank | 0.879 | 0.970 | 0.924 | **1.000** | **1.000** | **0.857** | 0.890 | **384 / 481 ms** |
+| hybrid + re-rank | 0.879 | 0.970 | 0.924 | 1.000 | 1.000 | 0.857 | 0.890 | 389 / 520 ms |
+
+Per question: up q35 "#releases" 3 → 1, q11 "first pull request" 2 → 1 (a `confusable`: the
+re-ranker sees it is about a new hire, not code review); down q04 "fever" 1 → 3, q10 "ready before
+a release" 1 → 2, q17 5 → 7 (out of the top 5).
+
+Score calibration (the reason Experiment 2 rejected a threshold): with the re-ranker, wrong or
+no-answer top-1 scores are at most **0.118** (parental leave: 0.073), against 0.581 with cosine.
+But correct top-1 scores go down to **0.000**: q14 "salary paid incorrectly" (correct, rank 1)
+scores 0.000, q02 0.001, q15 0.002. MS MARCO was trained on short web-search queries; long
+conversational questions get near-zero absolute scores even when the order is right.
+
+**Conclusion: no re-ranker by default (available with `SEARCH_RERANK=1`).**
+
+- Same MRR, ~48× the latency (and a second model to download and keep in memory). It fixes the
+  question types vector search is weak at (exact terms, confusable documents) and loses on
+  paraphrases: a different error profile, not a better one.
+- Hybrid + re-rank = vector + re-rank here: the re-ranker decides the order, and the relevant chunk
+  was already in the vector top 20 for every question, so the extra keyword candidates didn't
+  matter. That is the textbook split (first stage for recall, re-ranker for precision); this corpus
+  just doesn't have a recall problem.
+- Still no score threshold: correct answers score as low as 0.000. A re-ranker trained on
+  question-style queries (e.g. a bge / mxbai re-ranker) would be the next thing to try.
+
+### Experiment 7: held-out check
+
+The caveat of Experiment 1 was "tuned on the test set". Each config is now chosen on `tune` and
+reported on `test` (sentence overlap, overlap ≈ 12.5%).
+
+| maxChars | tune: hit@1 / MRR (17 q) | **test: hit@1 / MRR (16 q)** |
+|---|---|---|
+| 250 | 0.824 / 0.902 | 0.750 / 0.846 |
+| **400** | **0.882 / 0.931** | **0.875 / 0.919** |
+| 800 | 0.765 / 0.873 | 0.625 / 0.794 |
+| 1200 | 0.824 / 0.902 | 0.688 / 0.804 |
+| 400, character overlap | 0.882 / 0.931 | 0.813 / 0.896 |
+
+Search strategies on `test` (400 / 50 sentence; vs vector per `eval:compare`):
+
+| search | hit@1 | hit@5 | MRR | changed questions | latency mean |
+|---|---|---|---|---|---|
+| **vector** | **0.875** | **1.000** | **0.919** | | 9 ms |
+| hybrid (weight 1) | 0.688 | 0.938 | 0.804 | 0 up, 4 down (p = 0.13) | 10 ms |
+| keyword only | 0.500 | 0.813 | 0.638 | | 3 ms |
+| vector + re-rank | 0.813 | 0.938 | 0.874 | 1 up, 3 down (p = 0.63) | 467 ms |
+| hybrid + re-rank | 0.813 | 0.938 | 0.874 | | 571 ms |
+
+**Conclusion: the decisions hold on data they were not tuned on.** 400 is the best size on `tune`
+and on `test`; sentence overlap is not worse than character overlap on either half; vector search
+stays ahead of hybrid and the re-ranker. Honest reading of the sign tests: on 16 questions neither
+"hybrid is worse" (p = 0.13) nor "re-ranker is worse" (p = 0.63) is significant, but neither is
+better, and both cost more (complexity, a migration, or 50× latency), so the simpler default stays.
+
 ### Caveats
 
 Read the numbers above with these in mind.
 
-- **Tuned on the test set.** `maxChars: 400` was chosen by MRR on the same 31 questions the results
-  are reported on, so 0.923 is an optimistic estimate: the same mistake as tuning a hyperparameter
-  on the test set. There is no held-out set yet; the fix is a tuning/test split (or cross-validation)
-  and re-checking the decision on the part it was not tuned on.
-- **Small dataset, coarse metrics.** 28 answerable questions, so one question is a big step:
+- **Tuned on the test set (Experiments 1–6).** `maxChars: 400`, the overlap boundary and the hybrid
+  weights were chosen on the same questions the results are reported on, so those numbers are
+  optimistic: the same mistake as tuning a hyperparameter on the test set. Experiment 7 re-checks
+  the decisions on a held-out half; its `test` numbers are the ones to quote.
+- **Small dataset, coarse metrics.** 28 answerable questions (33 since Experiment 5), so one question is a big step:
   - one question dropping from rank 1 to 2 moves MRR by 0.5 / 28 ≈ **0.018**;
   - one question going from found to not found moves MRR and hit@k by 1 / 28 ≈ **0.036**.
 
@@ -160,9 +299,12 @@ Read the numbers above with these in mind.
 - **Index must be clean.** Documents created by hand or by scripts are indexed and can take
   top-k slots. `npm run smoke` deletes the document it creates; check `SELECT id FROM documents`
   before a run if results look odd.
-- The chunker's overlap is cut by characters, so a chunk can start mid-word
-  (`"t link is valid for 30 minutes."`). Snapping overlap to a word/sentence boundary is a
-  possible improvement to evaluate with this same set.
+- **The held-out split is small** (16 answerable test questions, one question ≈ 0.06 hit@1) and was
+  made from the same author-written questions; it fixes "tuned on the test set", not "too few
+  questions". The `hard` tag is unbalanced (3 tune / 6 test).
+- **Exact-term questions were added after seeing that keyword search had no case to win**
+  (Experiment 5). They are reported as their own tag so they can't quietly tilt the overall
+  numbers in favour of the method they were added for.
 
 ## Answer-quality evals
 
@@ -189,8 +331,9 @@ compared on identical answers. The graded file records the judge model and a has
 
 ### Dataset
 
-[`answers.json`](answers.json): the 31 questions of `retrieval.json` (a test keeps both files in
-sync) plus, per question, `expectedFacts` (51 atomic facts in total; only facts a correct answer
+[`answers.json`](answers.json): the questions of `retrieval.json` (a test keeps both files in
+sync; 31 in Experiment 3, 36 since the `exact-term` questions were added) plus, per question,
+`expectedFacts` (51 atomic facts for the first 31, 57 now; only facts a correct answer
 must contain, not nice-to-have details) and `shouldRefuse` (true for the 3 no-answer questions).
 Some facts need a small inference: "three weeks" vs the 10-working-day rule (q02), "Asia" vs
 "flights longer than six hours" (q21), "billing" vs "payments" (q24).
@@ -294,4 +437,5 @@ documents don't answer.
 
 - `--repeat N` for answer evals, harder questions (multi-step, conflicting documents), more
   no-answer questions, human review of `human-labels.json`.
-- Re-run both suites for hybrid search (tsvector + vector + RRF) and/or a re-ranker.
+- A question-style re-ranker (bge / mxbai) instead of MS MARCO; more `exact-term` and keyword-style
+  questions before revisiting hybrid search; answer evals with the new sentence-boundary chunks.
