@@ -106,6 +106,56 @@ Known limits: the approval status is client-reported (the server can't verify a 
 denied calls are visible in the chat, not in the server log; calls rejected by input validation
 before the handler runs are not logged; masking is regex based, best effort.
 
+## Observability: logs and traces
+
+One user question can be followed end to end by a single **trace id**:
+
+```
+chat / eval ──runAgent──► Langfuse trace  (agent span → generations + tool spans, tokens, latency)
+      │
+      └─ tools/call with _meta { "docs-agent/trace": { traceId, toolCallId } }
+             ▼
+        docs-server ──► JSON log lines with traceId / toolCallId   (logs/docs-server.log)
+                    └─► agent_audit_log.trace_id / tool_call_id
+```
+
+**Logs.** The server logs with [pino](https://getpino.io) as JSON, to stderr or `LOG_FILE`, never
+stdout (stdout carries the MCP protocol). Level via `LOG_LEVEL`; `LOG_PRETTY=1` for readable
+output in development. The server wraps every tool call in an `AsyncLocalStorage` context, so
+every line logged during the call (the tool itself, re-indexing, audit failures) carries
+`traceId`, `toolCallId` and `tool` without passing a logger around. The chat and the evals
+start the server with `LOG_FILE=logs/docs-server.log`, so its logs don't mix with the chat:
+
+```bash
+grep ce2af85a47e28130c4f367f8cf1592eb logs/docs-server.log
+{"level":30,"time":"…","service":"docs-server","traceId":"ce2af85a47e28130c4f367f8cf1592eb",
+ "toolCallId":"toolu_01GVCZGuX7cBpzmwYuYzugmM","tool":"search_docs","isError":false,
+ "approval":"not_required","durationMs":49,"msg":"tool call"}
+```
+
+**Traces.** With `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` in `.env` (cloud free tier or
+self-hosted), every agent run is one [Langfuse](https://langfuse.com) trace: an `agent` span
+with the question and answer, a `generation` per model call (model, messages, token usage,
+stop reason) and a `tool` span per tool call (input, output, approval; `ERROR` for failed
+calls, `WARNING` for denied ones). Chat questions share a session per chat; the chat prints
+the trace id after every answer. Without keys a noop tracer still generates trace ids for the
+logs. `runAgent` only knows an `AgentTracer` interface; Langfuse is chosen in the composition
+roots (`src/tracing/init.ts`).
+
+**Eval runs.** Each eval question is a trace in the session `eval-<label>-<timestamp>`, tagged
+with the run label and the dataset tags; its `traceId` is saved in the results file. After
+grading, the judge and code grades are attached to the trace as Langfuse scores
+(`faithfulness`, `correctness`, `refused`, `called_search`, `cited_expected_docs`, `completed`)
+with deterministic ids, so re-grading updates them. In Langfuse you can filter e.g.
+`faithfulness < 4` and open exactly what the agent did.
+
+Existing database: add the trace columns to the audit log (the server refuses to start without
+them):
+
+```bash
+docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < db/05-audit-log-trace-ids.sql
+```
+
 ## Connect to Claude Code / Claude Desktop
 
 The server reads `DATABASE_URL` from the environment (or from `.env` in the working directory,
@@ -184,6 +234,10 @@ src/tool-policy.ts    needsApproval (from MCP annotations), approval status in _
 src/tool-audit.ts     wraps tool handlers: audit entry for every call
 src/audit-log.ts      audit log repository (SQL)
 src/redact.ts         masks secrets/PII before logging
+src/logger.ts         pino logger (stderr or LOG_FILE, never stdout)
+src/request-context.ts  AsyncLocalStorage: trace ids on every log line of a tool call
+src/trace-context.ts  trace ids in the tool call's _meta
+src/tracing/          AgentTracer interface + noop, Langfuse implementation, initTracing
 src/prompts/system.ts agent system prompt (chosen by answer evals)
 src/documents.ts      documents repository (SQL)
 src/chunks.ts         chunks repository: replaceChunks, searchChunks (SQL)

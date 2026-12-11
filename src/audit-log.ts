@@ -7,8 +7,9 @@ export async function insertAuditEntry(entry: AuditEntry): Promise<void> {
   // Postgres array instead of JSON.
   await pool.query(
     `INSERT INTO agent_audit_log
-       (session_id, tool_name, input, result_summary, is_error, approval_status, duration_ms)
-     VALUES ($1, $2, $3::jsonb, $4, $5, $6, $7)`,
+       (session_id, tool_name, input, result_summary, is_error, approval_status, duration_ms,
+        trace_id, tool_call_id)
+     VALUES ($1, $2, $3::jsonb, $4, $5, $6, $7, $8, $9)`,
     [
       entry.sessionId,
       entry.toolName,
@@ -17,6 +18,8 @@ export async function insertAuditEntry(entry: AuditEntry): Promise<void> {
       entry.isError,
       entry.approvalStatus,
       entry.durationMs,
+      entry.traceId,
+      entry.toolCallId,
     ],
   );
 }

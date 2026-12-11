@@ -3,6 +3,7 @@ import type Anthropic from "@anthropic-ai/sdk";
 import type { MCPClient } from "../client.js";
 import { deniedMessage, runAgent } from "../agent.js";
 import { APPROVAL_META_KEY } from "../tool-policy.js";
+import { TRACE_META_KEY } from "../trace-context.js";
 
 // Minimal fakes: only the members runAgent uses.
 type FakeResponse = { content: unknown[]; stop_reason: string };
@@ -253,7 +254,12 @@ describe("runAgent", () => {
       expect(approvals).toEqual([
         { name: "edit_document", input: { doc_id: "a.md", oldStr: "x", newStr: "y" } },
       ]);
-      expect(seenMeta).toEqual([{ [APPROVAL_META_KEY]: "approved" }]);
+      expect(seenMeta).toEqual([
+        {
+          [APPROVAL_META_KEY]: "approved",
+          [TRACE_META_KEY]: { traceId: result.traceId, toolCallId: "t1" },
+        },
+      ]);
       expect(result.toolCalls[0]).toMatchObject({ isError: false, approval: "approved" });
     });
 
@@ -267,7 +273,13 @@ describe("runAgent", () => {
 
       const result = await runAgent({ ...base, anthropic, mcp, messages: question });
 
-      expect(seenMeta).toEqual([{ [APPROVAL_META_KEY]: "auto" }]);
+      expect(seenMeta).toEqual([
+        {
+          [APPROVAL_META_KEY]: "auto",
+          [TRACE_META_KEY]: { traceId: result.traceId, toolCallId: "t1" },
+        },
+      ]);
+      expect(result.traceId).toMatch(/^[0-9a-f]{32}$/);
       expect(result.toolCalls[0]!.approval).toBe("auto");
     });
   });

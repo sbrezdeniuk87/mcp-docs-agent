@@ -6,9 +6,10 @@ export class MCPClient {
   private client: Client;
   private transport: StdioClientTransport;
 
-  constructor(command: string, args: string[]) {
+  /** `env` is added to the SDK's safe default environment of the spawned server. */
+  constructor(command: string, args: string[], env?: Record<string, string>) {
     this.client = new Client({ name: "docs-client", version: "0.1.0" });
-    this.transport = new StdioClientTransport({ command, args });
+    this.transport = new StdioClientTransport({ command, args, ...(env ? { env } : {}) });
   }
 
   async connect() {
@@ -52,6 +53,18 @@ export class MCPClient {
     }
 
     return resource.text;
+  }
+
+  /**
+   * Environment for a docs-server spawned by our own clients (chat, evals). Its stderr
+   * would land in the chat terminal, so server logs go to a file by default:
+   * `grep <traceId> logs/docs-server.log` follows one question.
+   */
+  static serverEnv(): Record<string, string> {
+    return {
+      LOG_LEVEL: process.env.SERVER_LOG_LEVEL ?? process.env.LOG_LEVEL ?? "info",
+      LOG_FILE: process.env.SERVER_LOG_FILE ?? "logs/docs-server.log",
+    };
   }
 
   async close() {

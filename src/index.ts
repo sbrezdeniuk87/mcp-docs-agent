@@ -11,6 +11,7 @@ import { LocalEmbeddingProvider } from "./local-embedding-provider.js";
 import { createSearcher } from "./searcher.js";
 import { insertAuditEntry } from "./audit-log.js";
 import { createToolAuditor } from "./tool-audit.js";
+import { logger } from "./logger.js";
 
 // Composition root: the only place that knows which embedding model is used.
 // all-MiniLM-L6-v2 truncates input at 256 tokens (~1000 chars of English),
@@ -28,7 +29,15 @@ const searcher = createSearcher({ provider: embeddingProvider });
 
 // Every tool handler is wrapped with audited(): the log is written on the server,
 // so calls from any client (our chat, Claude Desktop, Inspector) are recorded.
-const audited = createToolAuditor({ write: insertAuditEntry, fallbackSessionId: randomUUID() });
+// Each call also produces one "tool call" log line; trace ids come from the request
+// context, so they are on every line logged inside the call too.
+const audited = createToolAuditor({
+  write: insertAuditEntry,
+  fallbackSessionId: randomUUID(),
+  onWriteError: (err) => logger.error({ err }, "audit log write failed"),
+  onEntry: ({ isError, approvalStatus, durationMs, sessionId }) =>
+    logger.info({ isError, approval: approvalStatus, durationMs, sessionId }, "tool call"),
+});
 
 /**
  * Re-indexes a document after a write. The document itself is already saved
@@ -41,18 +50,24 @@ async function reindexAfterWrite(docId: string): Promise<string> {
     await indexer.indexDocument(docId);
     return "";
   } catch (err) {
-    console.error(`Failed to index ${docId}:`, err);
+    logger.error({ err, docId }, "re-index after write failed");
     return " (warning: search index was not updated, search results for it may be stale)";
   }
 }
 
 async function indexAllDocuments(): Promise<void> {
   const ids = await listDocumentIds();
-  console.error(`Indexing ${ids.length} documents...`);
+  const started = performance.now();
+  let chunks = 0;
   for (const id of ids) {
     const count = await indexer.indexDocument(id);
-    console.error(`  ${id}: ${count} chunks`);
+    chunks += count;
+    logger.debug({ docId: id, chunks: count }, "document indexed");
   }
+  logger.info(
+    { documents: ids.length, chunks, durationMs: Math.round(performance.now() - started) },
+    "startup indexing done",
+  );
 }
 
 function formatMatches(matches: ChunkMatch[]): string {
@@ -261,4 +276,4 @@ await checkDb();
 await indexAllDocuments();
 await server.connect(transport);
 // await pool.end();
-console.error("docs-server running on stdio");
+logger.info("docs-server running on stdio");
