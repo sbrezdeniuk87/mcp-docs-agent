@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { createToolAuditor, type AuditEntry, type ToolExtra } from "../tool-audit.js";
 import { APPROVAL_META_KEY } from "../tool-policy.js";
+import { TRACE_META_KEY } from "../trace-context.js";
+import { requestContext } from "../request-context.js";
 
 // Fake clock: every call advances 7 ms, so durationMs is deterministic.
 function fakeClock() {
@@ -48,6 +50,8 @@ describe("createToolAuditor", () => {
         isError: false,
         approvalStatus: "not_required",
         durationMs: 7,
+        traceId: null,
+        toolCallId: null,
       },
     ]);
   });
@@ -97,5 +101,36 @@ describe("createToolAuditor", () => {
 
     expect(result).toEqual(text("Created a.md"));
     expect(writeErrors).toHaveLength(1);
+  });
+
+  it("records trace ids from _meta and exposes them to code inside the call", async () => {
+    const { audited, entries } = setup();
+    const seenInside: unknown[] = [];
+    const tool = audited("search_docs", async () => {
+      seenInside.push(requestContext.getStore());
+      return text("ok");
+    });
+
+    await tool(
+      {},
+      extra({ _meta: { [TRACE_META_KEY]: { traceId: "abc123", toolCallId: "toolu_1" } } }),
+    );
+
+    expect(seenInside).toEqual([{ traceId: "abc123", toolCallId: "toolu_1", tool: "search_docs" }]);
+    expect(entries[0]).toMatchObject({ traceId: "abc123", toolCallId: "toolu_1" });
+    expect(requestContext.getStore()).toBeUndefined();
+  });
+
+  it("calls onEntry for every finished call", async () => {
+    const seen: string[] = [];
+    const audited = createToolAuditor({
+      write: async () => {},
+      fallbackSessionId: "p",
+      onEntry: (entry) => seen.push(entry.toolName),
+    });
+
+    await audited("read_doc_contents", async () => text("x"))({}, extra());
+
+    expect(seen).toEqual(["read_doc_contents"]);
   });
 });

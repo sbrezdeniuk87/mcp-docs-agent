@@ -1,5 +1,6 @@
 import "dotenv/config";
 import { Pool } from "pg";
+import { logger } from "./logger.js";
 
 const connectionString: string | undefined = process.env.DATABASE_URL;
 
@@ -14,16 +15,21 @@ export async function checkDb() {
 
   if (!result.rows[0]) throw new Error("pgvector extension is not installed");
 
-  // Fail fast: without this table every tool call would run unaudited.
-  const audit = await pool.query<{ name: string | null }>(
-    "SELECT to_regclass('agent_audit_log')::text AS name",
+  // Fail fast: without the audit table (or its latest columns) every tool call would
+  // run unaudited. trace_id is the newest column (db/05), so it proves both scripts ran.
+  const audit = await pool.query<{ has_trace_id: boolean }>(
+    `SELECT EXISTS (
+       SELECT 1 FROM information_schema.columns
+       WHERE table_name = 'agent_audit_log' AND column_name = 'trace_id'
+     ) AS has_trace_id`,
   );
 
-  if (!audit.rows[0]?.name) {
+  if (!audit.rows[0]?.has_trace_id) {
     throw new Error(
-      "Table agent_audit_log is missing: apply db/04-audit-log.sql (see the comment at its top)",
+      "agent_audit_log is missing or outdated: apply db/04-audit-log.sql and " +
+        "db/05-audit-log-trace-ids.sql (see the comment at the top of each)",
     );
   }
 
-  console.error(`Database OK (pgvector ${result.rows[0].extversion})`);
+  logger.info({ pgvector: result.rows[0].extversion }, "database ok");
 }

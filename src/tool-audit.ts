@@ -1,5 +1,6 @@
 // Wraps MCP tool handlers so every call is written to the audit log, whatever client
-// made it. No SQL here: the writer is injected (repository in prod, fake in tests).
+// made it, and runs inside a request context (trace ids for every log line).
+// No SQL and no logger here: both are injected (prod: repository + pino, tests: fakes).
 import type { RequestHandlerExtra } from "@modelcontextprotocol/sdk/shared/protocol.js";
 import type {
   CallToolResult,
@@ -7,6 +8,8 @@ import type {
   ServerRequest,
 } from "@modelcontextprotocol/sdk/types.js";
 import { redactSecrets, redactString, truncate } from "./redact.js";
+import { requestContext } from "./request-context.js";
+import { traceFromMeta } from "./trace-context.js";
 import { approvalFromMeta, type ApprovalStatus } from "./tool-policy.js";
 
 export type ToolExtra = RequestHandlerExtra<ServerRequest, ServerNotification>;
@@ -22,6 +25,10 @@ export type AuditEntry = {
   /** As reported by the client in `_meta`; `unknown` if it didn't say. */
   approvalStatus: ApprovalStatus;
   durationMs: number;
+  /** Client's agent-run trace id from `_meta`; null if it didn't send one. */
+  traceId: string | null;
+  /** The model's tool_use id from `_meta`; null if the client didn't send one. */
+  toolCallId: string | null;
 };
 
 export type AuditWriter = (entry: AuditEntry) => Promise<void>;
@@ -34,6 +41,8 @@ export type ToolAuditorOptions = {
   now?: () => number;
   /** Called when writing the entry fails; defaults to console.error (stderr: stdout is MCP's). */
   onWriteError?: (error: unknown, entry: AuditEntry) => void;
+  /** Called for every finished call (after the audit write), e.g. to log it. */
+  onEntry?: (entry: AuditEntry) => void;
 };
 
 const RESULT_SUMMARY_LENGTH = 500;
@@ -45,45 +54,52 @@ export function createToolAuditor({
   now = () => performance.now(),
   onWriteError = (error, entry) =>
     console.error(`Audit log write failed for ${entry.toolName}:`, error),
+  onEntry,
 }: ToolAuditorOptions) {
   return function audited<Args>(
     toolName: string,
     handler: (args: Args, extra: ToolExtra) => Promise<CallToolResult>,
   ): (args: Args, extra: ToolExtra) => Promise<CallToolResult> {
-    return async (args, extra) => {
-      const startedAt = now();
-      let result: CallToolResult;
+    return (args, extra) => {
+      const { traceId, toolCallId } = traceFromMeta(extra._meta);
+      return requestContext.run({ traceId, toolCallId, tool: toolName }, async () => {
+        const startedAt = now();
+        let result: CallToolResult;
 
-      try {
-        result = await handler(args, extra);
-      } catch (error) {
-        // Same shape the SDK would produce for a throwing handler, but now it is logged.
-        const message = error instanceof Error ? error.message : String(error);
-        result = {
-          content: [{ type: "text", text: `Tool ${toolName} failed: ${message}` }],
-          isError: true,
+        try {
+          result = await handler(args, extra);
+        } catch (error) {
+          // Same shape the SDK would produce for a throwing handler, but now it is logged.
+          const message = error instanceof Error ? error.message : String(error);
+          result = {
+            content: [{ type: "text", text: `Tool ${toolName} failed: ${message}` }],
+            isError: true,
+          };
+        }
+
+        const entry: AuditEntry = {
+          sessionId: extra.sessionId ?? fallbackSessionId,
+          toolName,
+          input: redactSecrets(args, { maxStringLength: INPUT_STRING_LENGTH }),
+          resultSummary: truncate(redactString(textOf(result)), RESULT_SUMMARY_LENGTH),
+          isError: result.isError === true,
+          approvalStatus: approvalFromMeta(extra._meta),
+          durationMs: Math.max(0, Math.round(now() - startedAt)),
+          traceId,
+          toolCallId,
         };
-      }
 
-      const entry: AuditEntry = {
-        sessionId: extra.sessionId ?? fallbackSessionId,
-        toolName,
-        input: redactSecrets(args, { maxStringLength: INPUT_STRING_LENGTH }),
-        resultSummary: truncate(redactString(textOf(result)), RESULT_SUMMARY_LENGTH),
-        isError: result.isError === true,
-        approvalStatus: approvalFromMeta(extra._meta),
-        durationMs: Math.max(0, Math.round(now() - startedAt)),
-      };
+        // The tool already ran: a broken audit log must not turn a successful write into
+        // an error (the agent would retry it). Log the failure loudly instead.
+        try {
+          await write(entry);
+        } catch (error) {
+          onWriteError(error, entry);
+        }
 
-      // The tool already ran: a broken audit log must not turn a successful write into
-      // an error (the agent would retry it). Log the failure loudly instead.
-      try {
-        await write(entry);
-      } catch (error) {
-        onWriteError(error, entry);
-      }
-
-      return result;
+        onEntry?.(entry);
+        return result;
+      });
     };
   };
 }
