@@ -4,9 +4,14 @@
 //   npm run eval:retrieval -- --k 3                 # top 3 documents instead of 5
 //   npm run eval:retrieval -- --max-chars 400       # re-index with 400-char chunks first
 //   npm run eval:retrieval -- --max-chars 1200 --overlap 150 --label big-chunks
+//   npm run eval:retrieval -- --max-chars 400 --overlap 50 --overlap-boundary char
+//   npm run eval:retrieval -- --search hybrid --keyword-weight 0.5   # keyword + vector, RRF
+//   npm run eval:retrieval -- --rerank                              # + cross-encoder re-ranker
+//   npm run eval:retrieval -- --split tune                          # held-out: tune here,
+//   npm run eval:retrieval -- --split test                          # report the decision here
 //
 // --max-chars rewrites the chunks table. The MCP server re-indexes with its own
-// settings (400/50) on its next start, so the index goes back to normal then.
+// settings (400/50, sentence) on its next start, so the index goes back to normal then.
 import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { z } from "zod";
@@ -15,8 +20,10 @@ import { pool } from "../db.js";
 import { getChunkStats } from "../chunks.js";
 import { listDocumentIds } from "../documents.js";
 import { createIndexer } from "../indexer.js";
+import type { OverlapBoundary } from "../chunker.js";
 import { LocalEmbeddingProvider } from "../local-embedding-provider.js";
-import { createSearcher } from "../searcher.js";
+import { LocalCrossEncoderReranker } from "../local-reranker.js";
+import { createSearcher, isSearchMode, SEARCH_MODES } from "../searcher.js";
 import {
   dedupeByDocument,
   hitAtK,
@@ -37,6 +44,8 @@ const datasetSchema = z
       question: z.string().min(1),
       expectedDocIds: z.array(z.string()),
       tags: z.array(z.string()).default([]),
+      /** Held-out split: tune settings on "tune", report the decision on "test". */
+      split: z.enum(["tune", "test"]),
     }),
   )
   .min(1);
@@ -79,6 +88,14 @@ function parseCli() {
       fetch: { type: "string" },
       "max-chars": { type: "string" },
       overlap: { type: "string" },
+      "overlap-boundary": { type: "string" },
+      search: { type: "string", default: "vector" },
+      candidates: { type: "string", default: "30" },
+      "rrf-k": { type: "string", default: "60" },
+      "keyword-weight": { type: "string", default: "1" },
+      rerank: { type: "boolean", default: false },
+      split: { type: "string", default: "all" },
+      "rerank-candidates": { type: "string", default: "20" },
       label: { type: "string" },
     },
   });
@@ -98,9 +115,53 @@ function parseCli() {
   if (overlap !== null && maxChars === null) {
     throw new Error("--overlap only makes sense together with --max-chars");
   }
+  // Default = the server's setting, so a plain --max-chars run measures what users get.
+  const overlapBoundary = values["overlap-boundary"] ?? "sentence";
+  if (!isOverlapBoundary(overlapBoundary)) {
+    throw new Error(`--overlap-boundary must be char, word or sentence, got "${overlapBoundary}"`);
+  }
+  if (values["overlap-boundary"] !== undefined && maxChars === null) {
+    throw new Error("--overlap-boundary only makes sense together with --max-chars");
+  }
   const label = values.label ?? (maxChars !== null ? `chunks-${maxChars}` : "current-index");
 
-  return { k, fetch, maxChars, overlap, label };
+  const search = values.search;
+  if (!isSearchMode(search)) {
+    throw new Error(`--search must be one of ${SEARCH_MODES.join(", ")}, got "${search}"`);
+  }
+  const keywordWeight = Number(values["keyword-weight"]);
+  if (!Number.isFinite(keywordWeight) || keywordWeight < 0) {
+    throw new Error(
+      `--keyword-weight must be a non-negative number, got "${values["keyword-weight"]}"`,
+    );
+  }
+  const candidates = toPositiveInt(values.candidates, "--candidates");
+  const rrfK = toNonNegativeInt(values["rrf-k"], "--rrf-k");
+
+  return {
+    k,
+    fetch,
+    maxChars,
+    overlap,
+    overlapBoundary,
+    search,
+    candidates,
+    rrfK,
+    keywordWeight,
+    rerank: values.rerank,
+    split: parseSplit(values.split),
+    rerankCandidates: toPositiveInt(values["rerank-candidates"], "--rerank-candidates"),
+    label,
+  };
+}
+
+function parseSplit(value: string): "tune" | "test" | "all" {
+  if (value === "tune" || value === "test" || value === "all") return value;
+  throw new Error(`--split must be tune, test or all, got "${value}"`);
+}
+
+function isOverlapBoundary(value: string): value is OverlapBoundary {
+  return value === "char" || value === "word" || value === "sentence";
 }
 
 async function loadDataset(): Promise<EvalItem[]> {
@@ -177,7 +238,7 @@ function buildReport(results: QuestionResult[]) {
   const answerable = results.filter((r): r is AnswerableResult => r.kind === "answerable");
   const noAnswer = results.filter((r): r is NoAnswerResult => r.kind === "no-answer");
 
-  const tags = [...new Set(answerable.flatMap((r) => r.tags))].sort();
+  const tags = [...new Set(answerable.flatMap((r) => r.tags))].toSorted();
   const byTag = Object.fromEntries(
     tags.map((tag) => [tag, summarize(answerable.filter((r) => r.tags.includes(tag)))]),
   );
@@ -253,19 +314,36 @@ function printReport(results: QuestionResult[], report: ReturnType<typeof buildR
   }
 }
 
+function latencyStats(ms: number[]) {
+  const sorted = ms.toSorted((a, b) => a - b);
+  const at = (q: number) => sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))]!;
+  return {
+    meanMs: Math.round(mean(ms)),
+    p95Ms: Math.round(at(0.95)),
+    maxMs: Math.round(sorted.at(-1)!),
+  };
+}
+
 // ---------- main ----------
 
 async function main() {
   const options = parseCli();
-  const dataset = await loadDataset();
+  const dataset = (await loadDataset()).filter(
+    (item) => options.split === "all" || item.split === options.split,
+  );
 
   // One provider for indexing and search: vectors must come from the same model.
   const provider = new LocalEmbeddingProvider();
 
   if (options.maxChars !== null) {
-    const chunkOptions = { maxChars: options.maxChars, overlap: options.overlap! };
+    const chunkOptions = {
+      maxChars: options.maxChars,
+      overlap: options.overlap!,
+      overlapBoundary: options.overlapBoundary,
+    };
     console.log(
-      `Re-indexing with maxChars=${chunkOptions.maxChars}, overlap=${chunkOptions.overlap}...`,
+      `Re-indexing with maxChars=${chunkOptions.maxChars}, overlap=${chunkOptions.overlap}, ` +
+        `overlapBoundary=${chunkOptions.overlapBoundary}...`,
     );
     const indexer = createIndexer({ provider, chunkOptions });
     for (const id of await listDocumentIds()) {
@@ -280,18 +358,46 @@ async function main() {
     `Index: ${index.documents} docs, ${index.chunks} chunks, avg ${index.avgChars} / max ${index.maxChars} chars per chunk`,
   );
   console.log(
-    `Dataset: ${dataset.length} questions, k=${options.k}, fetching ${options.fetch} chunks per question`,
+    `Dataset: ${dataset.length} questions (split ${options.split}), k=${options.k}, ` +
+      `fetching ${options.fetch} chunks per question`,
   );
 
-  const searcher = createSearcher({ provider });
+  const searcher = createSearcher({
+    provider,
+    mode: options.search,
+    candidates: options.candidates,
+    rrfK: options.rrfK,
+    keywordWeight: options.keywordWeight,
+    ...(options.rerank
+      ? { reranker: new LocalCrossEncoderReranker(), rerankCandidates: options.rerankCandidates }
+      : {}),
+  });
+  console.log(
+    `Search: ${options.search}` +
+      (options.search === "hybrid"
+        ? ` (candidates ${options.candidates}, RRF k ${options.rrfK}, keyword weight ${options.keywordWeight})`
+        : ""),
+  );
+  if (options.rerank)
+    console.log(`Re-rank: top ${options.rerankCandidates} chunks with a cross-encoder`);
+  // Warm-up: the first embed() loads the model; don't count it as search latency.
+  await searcher.search("warm up", 1);
+
   const results: QuestionResult[] = [];
+  const latenciesMs: number[] = [];
   for (const item of dataset) {
+    const started = performance.now();
     const matches = await searcher.search(item.question, options.fetch);
+    latenciesMs.push(performance.now() - started);
     results.push(evaluate(item, dedupeByDocument(matches), options.k));
   }
 
-  const report = buildReport(results);
+  const report = { ...buildReport(results), latency: latencyStats(latenciesMs) };
   printReport(results, report, options.k);
+  console.log(
+    `\nSearch latency: mean ${report.latency.meanMs} ms, p95 ${report.latency.p95Ms} ms, ` +
+      `max ${report.latency.maxMs} ms (${latenciesMs.length} queries)`,
+  );
 
   const startedAt = new Date().toISOString();
   const path = await saveResult(startedAt, options.label, {

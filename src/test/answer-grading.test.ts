@@ -111,9 +111,9 @@ describe("buildAnswerReport", () => {
   });
 });
 
-describe("compareWithJudge", () => {
-  const graded = (id: string, v: JudgeVerdict): GradedItem => ({ id, judge: v }) as GradedItem;
+const graded = (id: string, v: JudgeVerdict): GradedItem => ({ id, judge: v }) as GradedItem;
 
+describe("compareWithJudge", () => {
   it("measures agreement and lists disagreements", () => {
     const result = compareWithJudge(
       [

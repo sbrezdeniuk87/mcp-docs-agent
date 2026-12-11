@@ -263,5 +263,38 @@
     "expectedDocIds": [], "shouldRefuse": true,
     "expectedFacts": [],
     "tags": ["no-answer", "off-topic"]
+  },
+  {
+    "id": "q32", "question": "What does HTTP 401 mean?",
+    "expectedDocIds": ["api-guide.md"], "shouldRefuse": false,
+    "expectedFacts": ["HTTP 401 means the API key is missing or invalid"],
+    "tags": ["exact-term", "short-doc"]
+  },
+  {
+    "id": "q33", "question": "What is the Retry-After header for?",
+    "expectedDocIds": ["api-guide.md"], "shouldRefuse": false,
+    "expectedFacts": [
+      "When the rate limit is exceeded the API returns HTTP 429 with a Retry-After header",
+      "Retry-After tells the client how many seconds to wait"
+    ],
+    "tags": ["exact-term", "short-doc"]
+  },
+  {
+    "id": "q34", "question": "Do I need the VPN on hotel Wi-Fi?",
+    "expectedDocIds": ["security-policy.md"], "shouldRefuse": false,
+    "expectedFacts": ["Public Wi-Fi, including in hotels, may be used only with the VPN switched on"],
+    "tags": ["exact-term", "detail"]
+  },
+  {
+    "id": "q35", "question": "What should I post in #releases?",
+    "expectedDocIds": ["deploy-runbook.md"], "shouldRefuse": false,
+    "expectedFacts": ["Deployments are announced in the #releases Slack channel"],
+    "tags": ["exact-term", "short-doc"]
+  },
+  {
+    "id": "q36", "question": "Where does the 220 EUR hotel limit apply?",
+    "expectedDocIds": ["expense-policy.md"], "shouldRefuse": false,
+    "expectedFacts": ["The 220 EUR per night hotel limit applies in expensive cities such as London, Paris and New York"],
+    "tags": ["exact-term", "detail"]
   }
 ]
