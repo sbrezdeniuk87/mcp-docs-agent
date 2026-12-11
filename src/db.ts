@@ -15,19 +15,30 @@ export async function checkDb() {
 
   if (!result.rows[0]) throw new Error("pgvector extension is not installed");
 
-  // Fail fast: without the audit table (or its latest columns) every tool call would
-  // run unaudited. trace_id is the newest column (db/05), so it proves both scripts ran.
-  const audit = await pool.query<{ has_trace_id: boolean }>(
-    `SELECT EXISTS (
-       SELECT 1 FROM information_schema.columns
-       WHERE table_name = 'agent_audit_log' AND column_name = 'trace_id'
-     ) AS has_trace_id`,
+  // Fail fast on a database older than the code: init scripts only run on a fresh volume,
+  // so an existing database needs the later db/*.sql applied by hand.
+  //  - agent_audit_log.trace_id (db/04 + db/05): without it every tool call runs unaudited;
+  //  - chunks.content_tsv (db/06): keyword / hybrid search would fail on every query.
+  const required = [
+    {
+      table: "agent_audit_log",
+      column: "trace_id",
+      scripts: "db/04-audit-log.sql, db/05-audit-log-trace-ids.sql",
+    },
+    { table: "chunks", column: "content_tsv", scripts: "db/06-chunks-full-text.sql" },
+  ];
+  const columns = await pool.query<{ table_name: string; column_name: string }>(
+    `SELECT table_name, column_name FROM information_schema.columns
+      WHERE (table_name, column_name) IN (('agent_audit_log', 'trace_id'), ('chunks', 'content_tsv'))`,
   );
-
-  if (!audit.rows[0]?.has_trace_id) {
+  const missing = required.filter(
+    (r) => !columns.rows.some((c) => c.table_name === r.table && c.column_name === r.column),
+  );
+  if (missing.length > 0) {
     throw new Error(
-      "agent_audit_log is missing or outdated: apply db/04-audit-log.sql and " +
-        "db/05-audit-log-trace-ids.sql (see the comment at the top of each)",
+      "Database schema is outdated, apply: " +
+        missing.map((m) => m.scripts).join(", ") +
+        " (see the comment at the top of each file)",
     );
   }
 

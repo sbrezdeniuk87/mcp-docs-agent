@@ -8,7 +8,8 @@ import { getDocument, listDocumentIds, createDocument, updateDocument } from "./
 import type { ChunkMatch } from "./chunks.js";
 import { createIndexer } from "./indexer.js";
 import { LocalEmbeddingProvider } from "./local-embedding-provider.js";
-import { createSearcher } from "./searcher.js";
+import { createSearcher, isSearchMode, SEARCH_MODES } from "./searcher.js";
+import { LocalCrossEncoderReranker } from "./local-reranker.js";
 import { insertAuditEntry } from "./audit-log.js";
 import { createToolAuditor } from "./tool-audit.js";
 import { logger } from "./logger.js";
@@ -17,15 +18,29 @@ import { logger } from "./logger.js";
 // all-MiniLM-L6-v2 truncates input at 256 tokens (~1000 chars of English),
 // so chunks stay well below that.
 // Chunk size chosen by retrieval evals (evals/README.md): 400/50 gave the best
-// MRR (0.923 vs 0.840 at 800, 0.852 at 1200, 0.896 at 250).
+// MRR, and still does on the held-out test split. Overlap starts at a sentence
+// boundary: chunks the LLM reads don't begin mid-word, retrieval is not worse.
 // One provider instance for both: the model loads once, and queries are
 // embedded by the same model as the documents.
 const embeddingProvider = new LocalEmbeddingProvider();
 const indexer = createIndexer({
   provider: embeddingProvider,
-  chunkOptions: { maxChars: 400, overlap: 50 },
+  chunkOptions: { maxChars: 400, overlap: 50, overlapBoundary: "sentence" },
 });
-const searcher = createSearcher({ provider: embeddingProvider });
+
+// Plain vector search by default: hybrid (keyword + vector, RRF) and the cross-encoder
+// re-ranker were measured and are not better on this corpus (evals/README.md,
+// Experiments 5-6), but they stay one env var away for corpora with more exact terms.
+const searchMode = process.env.SEARCH_MODE ?? "vector";
+if (!isSearchMode(searchMode)) {
+  throw new Error(`SEARCH_MODE must be one of ${SEARCH_MODES.join(", ")}, got "${searchMode}"`);
+}
+const searcher = createSearcher({
+  provider: embeddingProvider,
+  mode: searchMode,
+  ...(process.env.SEARCH_RERANK === "1" ? { reranker: new LocalCrossEncoderReranker() } : {}),
+});
+logger.info({ searchMode, rerank: searcher.reranks }, "search configured");
 
 // Every tool handler is wrapped with audited(): the log is written on the server,
 // so calls from any client (our chat, Claude Desktop, Inspector) are recorded.
@@ -90,7 +105,7 @@ server.registerTool(
       "Use it when you don't know which document contains the answer. " +
       "The documents are in English and the search model only understands English, " +
       "so always write the query in English, translating the user's question if needed. " +
-      "Returns the most relevant passages with their document id and a similarity score " +
+      "Returns the most relevant passages with their document id and a relevance score " +
       "(higher is more relevant); use read_doc_contents to read a whole document.",
     inputSchema: {
       query: z.string().min(1).describe("What to look for, in natural language, in English"),

@@ -62,6 +62,29 @@ export async function searchChunks(embedding: Embedding, k: number): Promise<Chu
   return result.rows;
 }
 
+/**
+ * Keyword search: chunks matching any word of the question (OR tsquery, see
+ * toOrTsQuery), best ts_rank_cd first. `WHERE content_tsv @@ query` is what the GIN
+ * index serves. `score` is ts_rank_cd: comparable only within one query, not to cosine.
+ */
+export async function searchChunksFullText(orQuery: string, k: number): Promise<ChunkMatch[]> {
+  if (!orQuery) return [];
+
+  const result = await pool.query<ChunkMatch>(
+    `SELECT document_id AS "documentId",
+            chunk_index AS "chunkIndex",
+            content,
+            ts_rank_cd(content_tsv, query) AS score
+       FROM chunks, to_tsquery('english', $1) AS query
+      WHERE content_tsv @@ query
+      ORDER BY score DESC, document_id, chunk_index
+      LIMIT $2`,
+    [orQuery, k],
+  );
+
+  return result.rows;
+}
+
 export interface ChunkStats {
   chunks: number;
   documents: number;
