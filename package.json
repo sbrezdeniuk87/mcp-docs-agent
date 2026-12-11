@@ -22,7 +22,8 @@
     "eval:retrieval": "tsx src/evals/retrieval-eval.ts",
     "eval:answers": "npm run build && tsx src/evals/answer-eval.ts",
     "eval:grade": "tsx src/evals/grade-answers.ts",
-    "eval:judge-check": "tsx src/evals/judge-check.ts"
+    "eval:judge-check": "tsx src/evals/judge-check.ts",
+    "eval:compare": "tsx src/evals/compare-retrieval.ts"
   },
   "license": "ISC",
   "dependencies": {

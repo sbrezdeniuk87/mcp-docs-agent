@@ -1,6 +1,17 @@
+/**
+ * Where the overlap carried into the next chunk may start:
+ * - `char`: exactly the last `overlap` characters (can start mid-word);
+ * - `word`: the same tail without the cut word at its start;
+ * - `sentence`: from the first sentence start inside the tail, else like `word`.
+ * Snapping only ever shortens the tail, so chunks still fit into maxChars.
+ */
+export type OverlapBoundary = "char" | "word" | "sentence";
+
 export interface ChunkOptions {
   maxChars: number;
   overlap: number;
+  /** Default `char` (the original behaviour). */
+  overlapBoundary?: OverlapBoundary;
 }
 
 /**
@@ -18,7 +29,7 @@ const PARAGRAPH_SEPARATOR = "\n\n";
 const SENTENCE_SEPARATOR = " ";
 
 export function chunkText(text: string, options: ChunkOptions): string[] {
-  const { maxChars, overlap } = options;
+  const { maxChars, overlap, overlapBoundary = "char" } = options;
   const unitMax = maxUnitLength(options);
 
   const units = text
@@ -43,7 +54,7 @@ export function chunkText(text: string, options: ChunkOptions): string[] {
     }
 
     chunks.push(current);
-    const tail = overlap > 0 ? current.slice(-overlap) : "";
+    const tail = overlapTail(current, overlap, overlapBoundary);
     current = tail + (tail ? unit.separator : "") + unit.text;
   }
 
@@ -52,6 +63,25 @@ export function chunkText(text: string, options: ChunkOptions): string[] {
   }
 
   return chunks;
+}
+
+/** The end of `chunk` that is repeated at the start of the next chunk. */
+export function overlapTail(chunk: string, overlap: number, boundary: OverlapBoundary): string {
+  if (overlap <= 0) return "";
+  const tail = chunk.slice(-overlap);
+  if (boundary === "char" || tail.length === chunk.length) return tail;
+
+  if (boundary === "sentence") {
+    // A sentence starts after ". " / "! " / "? " or a line break.
+    const sentenceStart = tail.search(/(?<=[.!?]\s|\n)\S/);
+    if (sentenceStart > 0) return tail.slice(sentenceStart);
+  }
+
+  // The character before the tail decides whether the tail starts mid-word.
+  if (/\s/.test(chunk[chunk.length - tail.length - 1]!)) return tail.trimStart();
+  const firstSpace = tail.search(/\s/);
+  // One long word and no space: keep nothing rather than a fragment.
+  return firstSpace === -1 ? "" : tail.slice(firstSpace).trimStart();
 }
 
 /**

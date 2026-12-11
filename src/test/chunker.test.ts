@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { chunkText } from "../chunker.js";
+import { chunkText, overlapTail } from "../chunker.js";
 
 const options = { maxChars: 100, overlap: 0 };
 
@@ -108,4 +108,59 @@ describe("chunkText", () => {
       expect(() => chunkText("text", { maxChars: 100, overlap: -1 })).toThrow(RangeError);
     });
   });
+});
+
+describe("overlapTail", () => {
+  const chunk = "Reset links expire. The link is valid for 30 minutes.";
+
+  it("char: exactly the last `overlap` characters, even mid-word", () => {
+    expect(overlapTail(chunk, 31, "char")).toBe("e link is valid for 30 minutes.");
+  });
+
+  it("word: drops the cut word at the start", () => {
+    expect(overlapTail(chunk, 31, "word")).toBe("link is valid for 30 minutes.");
+  });
+
+  it("word: keeps the tail whole when the cut falls on a space", () => {
+    expect(overlapTail(chunk, 33, "word")).toBe("The link is valid for 30 minutes.");
+  });
+
+  it("sentence: starts at the first sentence start inside the tail", () => {
+    expect(overlapTail(chunk, 40, "sentence")).toBe("The link is valid for 30 minutes.");
+  });
+
+  it("sentence: falls back to word when the tail has no sentence start", () => {
+    expect(overlapTail(chunk, 30, "sentence")).toBe("link is valid for 30 minutes.");
+  });
+
+  it("never returns a fragment of a single long word", () => {
+    expect(overlapTail("x supercalifragilistic", 10, "word")).toBe("");
+  });
+
+  it("returns nothing for overlap 0 and the whole chunk when it is shorter", () => {
+    expect(overlapTail(chunk, 0, "word")).toBe("");
+    expect(overlapTail("short", 50, "word")).toBe("short");
+  });
+});
+
+describe("chunkText with overlapBoundary", () => {
+  const sentences = Array.from(
+    { length: 12 },
+    (_, i) => `Sentence number ${i} talks about topic ${i}.`,
+  ).join(" ");
+
+  it.each(["word", "sentence"] as const)(
+    "%s: every chunk starts at a word start and stays within maxChars",
+    (overlapBoundary) => {
+      const chunks = chunkText(sentences, { maxChars: 120, overlap: 30, overlapBoundary });
+
+      expect(chunks.length).toBeGreaterThan(1);
+      for (const c of chunks) {
+        expect(c.length).toBeLessThanOrEqual(120);
+        // Every chunk starts with a whole word from the source text.
+        expect(sentences).toMatch(new RegExp(`(^|\\s)${c.split(" ")[0]!.replace(/[.]/g, "\\.")}`));
+      }
+      expect(chunks.slice(1).every((c) => /^[A-Za-z0-9]/.test(c))).toBe(true);
+    },
+  );
 });

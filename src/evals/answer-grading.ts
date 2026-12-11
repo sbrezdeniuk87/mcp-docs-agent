@@ -106,7 +106,7 @@ export function buildAnswerReport(
   const judgedAnswerable = answerable.filter((i) => i.judge);
   const judgedNoAnswer = noAnswer.filter((i) => i.judge);
 
-  const tags = [...new Set(items.flatMap((i) => i.tags))].sort();
+  const tags = [...new Set(items.flatMap((i) => i.tags))].toSorted();
   const byTag = Object.fromEntries(
     tags.map((tag) => [tag, groupStats(items.filter((i) => i.tags.includes(tag)))]),
   );
