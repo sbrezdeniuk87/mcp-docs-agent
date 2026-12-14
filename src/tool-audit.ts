@@ -45,6 +45,8 @@ export type ToolAuditorOptions = {
   onEntry?: (entry: AuditEntry) => void;
 };
 
+export type ToolAuditor = ReturnType<typeof createToolAuditor>;
+
 const RESULT_SUMMARY_LENGTH = 500;
 const INPUT_STRING_LENGTH = 1000;
 

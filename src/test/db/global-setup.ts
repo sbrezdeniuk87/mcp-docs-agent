@@ -1,15 +1,5 @@
-import { readFile } from "node:fs/promises";
 import { Client } from "pg";
-
-// Schema only, no seeds: the tests create the documents they need.
-// Every script is idempotent, so re-running on an existing test database is fine.
-const SCHEMA_SCRIPTS = [
-  "db/01-schema.sql",
-  "db/04-audit-log.sql",
-  "db/05-audit-log-trace-ids.sql",
-  "db/06-chunks-full-text.sql",
-  "db/07-documents-index-fingerprint.sql",
-];
+import { migrate } from "../../migrate.js";
 
 /** Creates the test database if it's missing and applies the schema. */
 export default async function setup(): Promise<void> {
@@ -38,9 +28,8 @@ export default async function setup(): Promise<void> {
   const client = new Client({ connectionString: url });
   await client.connect();
   try {
-    for (const script of SCHEMA_SCRIPTS) {
-      await client.query(await readFile(script, "utf8"));
-    }
+    // Schema only, no seeds: the tests create the documents they need.
+    await migrate(client);
   } finally {
     await client.end();
   }
