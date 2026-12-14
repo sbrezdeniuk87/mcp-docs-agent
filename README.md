@@ -392,6 +392,59 @@ npm run eval:retrieval -- --max-chars 400 --overlap 50   # re-index with these c
 npm run eval:answers -- --system                         # answer quality (agent + judge, ~$0.45)
 ```
 
+## Hand-rolled agent loop vs Vercel AI SDK
+
+The same agent is implemented twice: `src/agent.ts` (own loop on `@anthropic-ai/sdk`) and
+`src/frameworks/ai-sdk/agent.ts` (`generateText` from the [AI SDK](https://ai-sdk.dev) v7). Both
+return the same result shape, so the same answer evals grade both:
+
+```bash
+npm run chat:ai-sdk                                   # REPL on the AI SDK agent
+npm run eval:answers -- --system --impl ai-sdk        # answer evals on it
+```
+
+**Answer quality: the same** (36 questions, Haiku 5.5, system prompt, Opus 5.5 judge):
+correctness 4.88 vs 4.91, faithfulness 4.94 vs 4.88, refusals 3/3 for both, same tokens, cost
+and time. Differences are single questions, within run-to-run noise
+([Experiment 8](evals/README.md)). The framework changes the code, not the answers.
+
+| | hand-rolled (`src/agent.ts`) | Vercel AI SDK |
+|---|---|---|
+| Code (non-comment lines) | loop 199 + tracer interface/Langfuse 131 | 172 (of which the loop itself ≈ 30) |
+| Tool loop, stop condition | own `for` loop, `stop_reason` | `stopWhen: stepCountIs(n)` |
+| Human-in-the-loop | `approve()` before `callTool` | `toolApproval` hook (also a pausing `user-approval` mode for UIs) |
+| Tool errors to the model | `is_error` tool_result | thrown error → `is_error` tool_result |
+| MCP | own `MCPClient` | `@ai-sdk/mcp` exists, **but can't send `_meta`** → our `MCPClient` behind `dynamicTool` |
+| Tracing | own `AgentTracer` interface, hand-written Langfuse spans | built-in OpenTelemetry (`@ai-sdk/otel`), GenAI semantic conventions |
+| Streaming / UI | write it yourself | `streamText`, `useChat`, UI message streams |
+| Provider switch | Anthropic only | one line (`@ai-sdk/openai`, …) |
+| Anthropic-only features | everything, immediately | through `providerOptions`, after the provider supports them |
+| Dependencies | `@anthropic-ai/sdk` | `ai`, `@ai-sdk/anthropic`, `@ai-sdk/otel` (~20 MB) |
+
+**What decided the details:**
+
+- **The adapter is most of the code.** The loop is ~30 lines of `generateText` options; the rest
+  maps between the AI SDK and our contract: MCP tools → `dynamicTool` + `jsonSchema`, steps →
+  `toolCalls` records, `finishReason` → Anthropic stop reasons for the graders, denied calls.
+  A greenfield project without these contracts would be much shorter.
+- **`@ai-sdk/mcp` is not used.** Its `tools()` is one line, but its `callTool` has no `_meta`,
+  and the server's audit log and log correlation depend on it (approval status, trace id, the
+  model's `tool_use` id). With it every audit row would say approval `unknown` and lose the trace.
+  Tools are executed through our `MCPClient` instead; verified: audit rows carry the same trace
+  id the eval saved and the real `toolu_…` id.
+- **One trace id everywhere.** The AI SDK creates its spans inside `generateText`, so the agent
+  wraps the run in its own root span first: its id is returned, sent to the server and is the
+  Langfuse trace (AI SDK spans `invoke_agent` → `step` → `chat` / `execute_tool` nest under it).
+  Trace name, session and tags come from Langfuse's `propagateAttributes`, shared with the
+  hand-rolled tracer.
+- **Same HITL semantics.** `toolApproval` runs before each call; the terminal prompt is shared
+  (`src/terminal-approver.ts`); a denied call returns the same "don't retry" message.
+
+**When which:** the AI SDK pays off for a web product (streaming UI, `useChat`, several
+providers, standard OpenTelemetry). The hand-rolled loop is ~200 lines, has no abstraction
+between the code and the Messages API (new Anthropic features on day one, every request byte
+visible), and is what this project's evals and audit log were built on, so it stays the default.
+
 ## Project structure
 
 ```
@@ -399,6 +452,7 @@ src/index.ts          MCP server, composition root (tools, resources, prompts)
 src/client.ts         MCP client
 src/agent.ts          tool-use agent loop (runAgent), shared by chat and evals
 src/chat.ts           REPL chat, asks before non-read-only tools
+src/frameworks/ai-sdk/  the same agent and chat on the Vercel AI SDK (Stage 9)
 src/tool-policy.ts    needsApproval (from MCP annotations), approval status in _meta
 src/tool-audit.ts     wraps tool handlers: audit entry for every call
 src/audit-log.ts      audit log repository (SQL)

@@ -1,6 +1,6 @@
 // Composition-root helper: Langfuse tracing when keys are set, a noop tracer otherwise.
 // Keys (LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY, LANGFUSE_BASE_URL) come from .env.
-import { context } from "@opentelemetry/api";
+import { context, type Tracer } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import { BasicTracerProvider } from "@opentelemetry/sdk-trace-base";
 import { LangfuseSpanProcessor } from "@langfuse/otel";
@@ -11,6 +11,12 @@ import { createLangfuseTracer } from "./langfuse-tracer.js";
 export type Tracing = {
   tracer: AgentTracer;
   enabled: boolean;
+  /**
+   * Plain OpenTelemetry tracer on the same Langfuse provider, for libraries that emit their
+   * own spans (the AI SDK agent). Scope "ai": Langfuse exports it by default. Undefined
+   * when tracing is off.
+   */
+  otelTracer?: Tracer;
   /** Flushes buffered spans. Call before the process exits, or the last traces are lost. */
   shutdown(): Promise<void>;
 };
@@ -34,6 +40,7 @@ export function initTracing(): Tracing {
   return {
     tracer: createLangfuseTracer(),
     enabled: true,
+    otelTracer: provider.getTracer("ai"),
     shutdown: () => provider.shutdown(),
   };
 }

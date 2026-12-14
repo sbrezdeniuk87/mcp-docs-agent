@@ -5,42 +5,12 @@ import { randomUUID } from "node:crypto";
 import * as readline from "node:readline/promises";
 import { stdin as input, stdout as output } from "node:process";
 import { MCPClient } from "./client.js";
-import {
-  DEFAULT_AGENT_MODEL,
-  runAgent,
-  toAnthropicTools,
-  type ApproveToolCall,
-  type McpTool,
-} from "./agent.js";
+import { DEFAULT_AGENT_MODEL, runAgent, toAnthropicTools } from "./agent.js";
 import { SYSTEM_PROMPT } from "./prompts/system.js";
-import { needsApproval } from "./tool-policy.js";
+import { createTerminalApprover } from "./terminal-approver.js";
 import { initTracing } from "./tracing/init.js";
 
 const MAX_ITERATIONS = 10;
-
-/**
- * Asks in the terminal before any tool that isn't declared read-only by the server
- * (MCP annotations). Unknown tools need approval too: fail closed.
- */
-function createTerminalApprover(rl: readline.Interface, mcpTools: McpTool[]): ApproveToolCall {
-  const toolsByName = new Map(mcpTools.map((tool) => [tool.name, tool]));
-
-  return async (call) => {
-    if (!needsApproval(toolsByName.get(call.name))) return "not_required";
-
-    console.log(`\n  ⚠ ${call.name} wants to change data:`);
-    console.log(
-      JSON.stringify(call.input, null, 2)
-        .split("\n")
-        .map((line) => `    ${line}`)
-        .join("\n"),
-    );
-    const answer = (await rl.question("  Approve? (y/n) ")).trim().toLowerCase();
-    const approved = answer === "y" || answer === "yes";
-    console.log(approved ? "  ✓ approved\n" : "  ✗ denied\n");
-    return approved ? "approved" : "denied";
-  };
-}
 
 async function main() {
   const anthropic = new Anthropic();

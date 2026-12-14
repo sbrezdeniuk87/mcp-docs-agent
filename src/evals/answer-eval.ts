@@ -10,23 +10,35 @@
 //   npm run eval:answers -- --tag no-answer       # questions with this tag
 //   npm run eval:answers -- --no-judge            # code graders only (cheap)
 //   npm run eval:answers -- --model claude-sonnet-5-5 --label sonnet
+//   npm run eval:answers -- --impl ai-sdk         # the Vercel AI SDK agent (Stage 9)
 //
 // Composition root, not the MCP server: console.log is fine here.
 import "dotenv/config";
 import Anthropic from "@anthropic-ai/sdk";
+import { createAnthropic } from "@ai-sdk/anthropic";
 import { basename } from "node:path";
 import { parseArgs } from "node:util";
 
 import { MCPClient } from "../client.js";
-import { DEFAULT_AGENT_MODEL, runAgent, toAnthropicTools } from "../agent.js";
+import { DEFAULT_AGENT_MODEL, runAgent, toAnthropicTools, type AgentResult } from "../agent.js";
+import { runAiSdkAgent } from "../frameworks/ai-sdk/agent.js";
 import { SYSTEM_PROMPT } from "../prompts/system.js";
 import { loadAnswerDataset, type AnswerEvalItem } from "./answer-dataset.js";
 import type { AnswerRunItem } from "./answer-grading.js";
 import { gradeAndSave, type SavedAnswerRun } from "./grade-run.js";
 import { createJudge, DEFAULT_JUDGE_MODEL } from "./judge.js";
 import { saveResult, toPositiveInt } from "./run-utils.js";
-import type { AgentTracer } from "../tracing/agent-tracer.js";
-import { initTracing } from "../tracing/init.js";
+import type { RunAttributes } from "../tracing/agent-tracer.js";
+import { initTracing, type Tracing } from "../tracing/init.js";
+import { withTraceAttributes } from "../tracing/langfuse-tracer.js";
+
+const IMPLEMENTATIONS = ["handrolled", "ai-sdk"] as const;
+type Implementation = (typeof IMPLEMENTATIONS)[number];
+
+function toImplementation(value: string): Implementation {
+  if ((IMPLEMENTATIONS as readonly string[]).includes(value)) return value as Implementation;
+  throw new Error(`--impl must be one of ${IMPLEMENTATIONS.join(", ")}, got "${value}"`);
+}
 
 function parseCli() {
   const { values } = parseArgs({
@@ -40,8 +52,11 @@ function parseCli() {
       system: { type: "boolean", default: false },
       "no-judge": { type: "boolean", default: false },
       "judge-model": { type: "string", default: DEFAULT_JUDGE_MODEL },
+      impl: { type: "string", default: "handrolled" },
     },
   });
+  const impl = toImplementation(values.impl);
+  const defaultLabel = values.system ? "system-prompt" : "baseline";
 
   return {
     model: values.model,
@@ -49,7 +64,8 @@ function parseCli() {
     maxTokens: toPositiveInt(values["max-tokens"], "--max-tokens"),
     only: values.only ? values.only.split(",").map((id) => id.trim()) : null,
     tag: values.tag ?? null,
-    label: values.label ?? (values.system ? "system-prompt" : "baseline"),
+    label: values.label ?? (impl === "handrolled" ? defaultLabel : `${impl}-${defaultLabel}`),
+    impl,
     // The prompt text itself goes into the result file, so a run documents what it tested.
     system: values.system ? SYSTEM_PROMPT : null,
     noJudge: values["no-judge"],
@@ -73,29 +89,75 @@ function selectItems(dataset: AnswerEvalItem[], options: Options): AnswerEvalIte
   return items;
 }
 
+/** One question through one agent implementation; history is not needed for grading. */
+type AskQuestion = (
+  question: string,
+  trace: RunAttributes,
+) => Promise<Omit<AgentResult, "messages">>;
+
+/** The two implementations behind one signature: same model, prompt, limits and tools. */
+async function createAsk(
+  options: Options,
+  deps: { anthropic: Anthropic; mcp: MCPClient; tracing: Tracing },
+): Promise<AskQuestion> {
+  const { anthropic, mcp, tracing } = deps;
+  const mcpTools = await mcp.listTools();
+  const common = {
+    mcp,
+    maxTokens: options.maxTokens,
+    maxIterations: options.maxIterations,
+    ...(options.system ? { system: options.system } : {}),
+  };
+
+  if (options.impl === "ai-sdk") {
+    const model = createAnthropic()(options.model);
+    return (question, trace) =>
+      withTraceAttributes(trace, () =>
+        runAiSdkAgent({
+          ...common,
+          model,
+          mcpTools,
+          messages: [{ role: "user", content: question }],
+          maxRetries: 4,
+          functionId: trace.name,
+          ...(tracing.otelTracer ? { tracer: tracing.otelTracer } : {}),
+        }),
+      );
+  }
+
+  const tools = toAnthropicTools(mcpTools);
+  return (question, trace) =>
+    runAgent({
+      ...common,
+      anthropic,
+      tools,
+      model: options.model,
+      messages: [{ role: "user", content: question }],
+      tracer: tracing.tracer,
+      trace,
+    });
+}
+
 async function runItem(
   item: AnswerEvalItem,
-  deps: { anthropic: Anthropic; mcp: MCPClient; tools: Anthropic.Tool[]; tracer: AgentTracer },
+  ask: AskQuestion,
   options: Options,
   sessionId: string,
 ): Promise<AnswerRunItem> {
   const started = Date.now();
   try {
     // Fresh history per question: no state leaks from one question into the next.
-    const result = await runAgent({
-      ...deps,
-      model: options.model,
-      maxTokens: options.maxTokens,
-      maxIterations: options.maxIterations,
-      ...(options.system ? { system: options.system } : {}),
-      messages: [{ role: "user", content: item.question }],
-      // The whole eval run is one Langfuse session; each question is one trace, filterable
-      // by the run label and the dataset tags. Judge scores are attached to it later.
-      trace: {
-        name: "answer-eval",
-        sessionId,
-        tags: ["eval", options.label, ...item.tags],
-        metadata: { questionId: item.id, label: options.label, model: options.model },
+    // The whole eval run is one Langfuse session; each question is one trace, filterable
+    // by the run label and the dataset tags. Judge scores are attached to it later.
+    const result = await ask(item.question, {
+      name: "answer-eval",
+      sessionId,
+      tags: ["eval", options.label, ...item.tags],
+      metadata: {
+        questionId: item.id,
+        label: options.label,
+        model: options.model,
+        impl: options.impl,
       },
     });
     return {
@@ -171,9 +233,10 @@ async function main() {
 
   try {
     await mcp.connect();
-    const tools = toAnthropicTools(await mcp.listTools());
+    const ask = await createAsk(options, { anthropic, mcp, tracing });
     console.log(
-      `Model ${options.model}, ${items.length} questions, maxIterations ${options.maxIterations}, ` +
+      `Agent ${options.impl}, model ${options.model}, ${items.length} questions, ` +
+        `maxIterations ${options.maxIterations}, ` +
         `system prompt ${options.system ? "on" : "off"}, ` +
         `tracing ${tracing.enabled ? `on (session ${sessionId})` : "off"}\n`,
     );
@@ -181,12 +244,7 @@ async function main() {
     // Sequential on purpose: predictable rate-limit behaviour and readable progress;
     // 31 questions take a couple of minutes.
     for (const [index, item] of items.entries()) {
-      const result = await runItem(
-        item,
-        { anthropic, mcp, tools, tracer: tracing.tracer },
-        options,
-        sessionId,
-      );
+      const result = await runItem(item, ask, options, sessionId);
       results.push(result);
       printItem(result, index, items.length);
     }

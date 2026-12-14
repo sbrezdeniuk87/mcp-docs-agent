@@ -421,6 +421,30 @@ documents don't answer.
 - Cost: the prompt adds ~380 input tokens per model call (+23% input tokens), $0.002 per run on
   Haiku. The judge costs ~20× the agent per run.
 
+### Experiment 8: hand-rolled loop vs Vercel AI SDK (Stage 9)
+
+Same model (Haiku 5.5), system prompt, limits (10 iterations, 1000 tokens), MCP server and
+judge; only the agent loop differs (`--impl handrolled` = `src/agent.ts`, `--impl ai-sdk` =
+`src/frameworks/ai-sdk/agent.ts`). One run each, 36 questions, run at the same time.
+
+| | hand-rolled | AI SDK |
+|---|---|---|
+| correctness (answerable, 1–5) | 4.88 | 4.91 |
+| faithfulness (answerable, 1–5) | 4.94 | 4.88 |
+| correct (C ≥ 4) | 97% | 100% |
+| cites expected doc | 98% | 100% |
+| refusal on no-answer | 3/3 | 3/3 |
+| tool calls / tool errors | 68 / 0 | 70 / 0 |
+| model calls per question | 2.3 | 2.3 |
+| agent tokens (in + out) | 160k + 11.0k | 164k + 10.9k |
+| agent cost / wall time | $0.022 / 83 s | $0.022 / 83 s |
+
+**Conclusion: no measurable difference.** Both call the same Messages API with the same
+prompt and tools; the only score differences are single questions (hand-rolled q27 C3: missed
+one of two documents; AI SDK q15/q36 C4) and are within run-to-run noise (identical baseline
+runs differed by 0.32 faithfulness in Experiment 3). The framework choice is about code,
+control and integration, not answer quality: see the main README.
+
 ### Caveats
 
 - **Run-to-run noise is large.** Two identical baseline runs differ by 0.32 faithfulness and one
