@@ -11,7 +11,8 @@ import { deleteDocument } from "../documents.js";
 // and the smoke document can never collide with a real one.
 const docId = `smoke-test-${Date.now()}.md`;
 
-const client = new MCPClient("node", ["dist/index.js"]);
+// Always the local build: the cleanup below deletes from the local database.
+const client = MCPClient.stdio("node", ["dist/index.js"]);
 
 try {
   await client.connect();

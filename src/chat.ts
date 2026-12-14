@@ -44,7 +44,7 @@ function createTerminalApprover(rl: readline.Interface, mcpTools: McpTool[]): Ap
 
 async function main() {
   const anthropic = new Anthropic();
-  const mcp = new MCPClient("node", ["dist/index.js"], MCPClient.serverEnv());
+  const { client: mcp, target } = MCPClient.fromEnv();
   const tracing = initTracing();
   // One chat session = one Langfuse session: every question of it is grouped together.
   const sessionId = `chat-${randomUUID()}`;
@@ -53,7 +53,7 @@ async function main() {
       ? `Tracing to Langfuse, session ${sessionId}`
       : "Tracing off (set LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY to enable)",
   );
-  console.log(`Server logs: ${MCPClient.serverEnv().LOG_FILE}\n`);
+  console.log(`Server: ${target}\n`);
   const rl = readline.createInterface({ input, output });
 
   try {

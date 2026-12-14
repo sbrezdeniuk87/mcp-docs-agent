@@ -18,5 +18,31 @@ services:
       timeout: 5s
       retries: 5
 
+  # The MCP server over Streamable HTTP, from the Dockerfile. Opt-in profile, so
+  # `docker compose up -d` still starts only Postgres for local development:
+  #   docker compose --profile app up -d --build
+  # Then http://localhost:3000/mcp with `Authorization: Bearer $MCP_API_KEY`.
+  server:
+    profiles: [app]
+    build: .
+    image: docs-server:local
+    container_name: mcp-docs-server
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      # Not ${VAR:?}: compose would demand it even without the app profile. The server
+      # itself refuses to start without a key of 32+ characters.
+      MCP_API_KEY: ${MCP_API_KEY:-}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      SEARCH_MODE: ${SEARCH_MODE:-vector}
+    ports:
+      # Host loopback only: the key is the only protection, don't expose it on the LAN.
+      - "127.0.0.1:3000:3000"
+    # Model in a worker + ONNX runtime; measured in README ("Deployment").
+    mem_limit: 1g
+
 volumes:
   pgdata:

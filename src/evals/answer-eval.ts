@@ -160,8 +160,9 @@ async function main() {
   // sequential run survive short rate-limit bursts.
   const anthropic = new Anthropic({ maxRetries: 4 });
   // Same server binary as the chat: the eval measures what users get. `npm run
-  // eval:answers` builds first. The server re-indexes all documents on start.
-  const mcp = new MCPClient("node", ["dist/index.js"], MCPClient.serverEnv());
+  // eval:answers` builds first. MCP_SERVER_URL evaluates a deployed server instead.
+  const { client: mcp, target } = MCPClient.fromEnv();
+  console.log(`Server: ${target}`);
   const tracing = initTracing();
 
   const startedAt = new Date().toISOString();

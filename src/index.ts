@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { createServer, type Server } from "node:http";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { z } from "zod";
 
 import { checkDb, pool } from "./db.js";
-import { getDocument, listDocumentIds, createDocument, updateDocument } from "./documents.js";
-import type { ChunkMatch } from "./chunks.js";
+import { listDocumentIds } from "./documents.js";
+import { createDocsServer } from "./server.js";
+import { parseServerConfig } from "./server-config.js";
+import { createHttpApp, MCP_PATH } from "./http-app.js";
+import { migrate } from "./migrate.js";
 import { createIndexer } from "./indexer.js";
 import { SERVER_CHUNK_OPTIONS } from "./index-config.js";
 import { WorkerEmbeddingProvider } from "./worker-embedding-provider.js";
@@ -15,6 +17,10 @@ import { LocalCrossEncoderReranker } from "./local-reranker.js";
 import { insertAuditEntry } from "./audit-log.js";
 import { createToolAuditor } from "./tool-audit.js";
 import { logger } from "./logger.js";
+
+// Composition root: the only place that knows which embedding model and transport are used.
+// Invalid configuration throws here, before anything starts.
+const config = parseServerConfig(process.env, process.argv.slice(2));
 
 // Composition root: the only place that knows which embedding model is used.
 // One provider instance for indexing and search: the model loads once, and queries
@@ -110,213 +116,70 @@ function warmUpEmbeddingModel(): void {
   );
 }
 
-function formatMatches(matches: ChunkMatch[]): string {
-  return matches
-    .map(
-      (m, i) =>
-        `[${i + 1}] ${m.documentId} (chunk ${m.chunkIndex}, score ${m.score.toFixed(2)})\n${m.content}`,
-    )
-    .join("\n\n---\n\n");
+const docsServerDeps = { searcher, audited, reindexAfterWrite };
+
+/** Ready = not shutting down and the DB answers. Used by /healthz (load balancer checks). */
+async function isReady(): Promise<boolean> {
+  if (shutdown.started) return false;
+  try {
+    await pool.query("SELECT 1");
+    return true;
+  } catch {
+    return false;
+  }
 }
 
-const server = new McpServer({ name: "docs-server", version: "0.1.0" });
+async function runMigrations(): Promise<void> {
+  const client = await pool.connect();
+  try {
+    const applied = await migrate(client);
+    logger.info({ scripts: applied.length }, "database migrated");
+  } finally {
+    client.release();
+  }
+}
 
-server.registerTool(
-  "search_docs",
-  {
-    title: "Search documents",
-    description:
-      "Semantic search over all documents: finds passages by meaning, not exact words. " +
-      "Use it when you don't know which document contains the answer. " +
-      "The documents are in English and the search model only understands English, " +
-      "so always write the query in English, translating the user's question if needed. " +
-      "Returns the most relevant passages with their document id and a relevance score " +
-      "(higher is more relevant); use read_doc_contents to read a whole document.",
-    inputSchema: {
-      query: z.string().min(1).describe("What to look for, in natural language, in English"),
-      k: z.number().int().min(1).max(20).default(5).describe("How many passages to return"),
-    },
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
-  },
-  audited("search_docs", async ({ query, k }) => {
-    const matches = await searcher.search(query, k);
+async function startStdio(): Promise<() => Promise<void>> {
+  const server = createDocsServer(docsServerDeps);
+  await server.connect(new StdioServerTransport());
+  logger.info("docs-server running on stdio");
+  return () => server.close();
+}
 
-    if (matches.length === 0) {
-      return { content: [{ type: "text", text: "No indexed documents to search yet." }] };
-    }
+async function startHttp(host: string, port: number, apiKey: string): Promise<() => Promise<void>> {
+  const httpServer: Server = createServer(
+    createHttpApp({
+      apiKey,
+      createServer: () => createDocsServer(docsServerDeps),
+      isReady,
+      log: logger,
+    }),
+  );
+  // Longer than the idle timeout of typical load balancers (60 s): otherwise Node may
+  // close a kept-alive connection the balancer is about to reuse, and the client gets a 502.
+  httpServer.keepAliveTimeout = 65_000;
+  httpServer.headersTimeout = 66_000;
 
-    return { content: [{ type: "text", text: formatMatches(matches) }] };
-  }),
-);
+  await new Promise<void>((resolve, reject) => {
+    httpServer.once("error", reject);
+    httpServer.listen(port, host, () => resolve());
+  });
+  logger.info({ url: `http://${host}:${port}${MCP_PATH}` }, "docs-server running on http");
 
-server.registerTool(
-  "read_doc_contents",
-  {
-    title: "Read document",
-    description: "Read the contents of a document by its id",
-    inputSchema: { doc_id: z.string().describe("Document id, e.g. plan.md") },
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
-  },
-  audited("read_doc_contents", async ({ doc_id }) => {
-    const content = await getDocument(doc_id);
-    if (content === null) {
-      return { content: [{ type: "text", text: `Document ${doc_id} not found` }], isError: true };
-    }
-    return { content: [{ type: "text", text: content }] };
-  }),
-);
-
-server.registerTool(
-  "edit_document",
-  {
-    title: "Edit document",
-    description: "Replace a string in a document with new text",
-    inputSchema: {
-      doc_id: z.string(),
-      oldStr: z.string().min(1).describe("Exact text to replace"),
-      newStr: z.string().describe("Replacement text"),
-    },
-    // Destructive: overwrites existing text. Not idempotent: if newStr contains oldStr,
-    // a repeated call changes the document again.
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: true,
-      idempotentHint: false,
-      openWorldHint: false,
-    },
-  },
-  audited("edit_document", async ({ doc_id, oldStr, newStr }) => {
-    const result = await updateDocument(doc_id, oldStr, newStr);
-
-    switch (result) {
-      case "updated": {
-        const note = await reindexAfterWrite(doc_id);
-        return { content: [{ type: "text", text: `Updated ${doc_id}${note}` }] };
-      }
-      case "document_not_found":
-        return { content: [{ type: "text", text: `Document ${doc_id} not found` }], isError: true };
-      case "text_not_found":
-        return {
-          content: [
-            {
-              type: "text",
-              text: `Text not found in ${doc_id}. Read the document with read_doc_contents and pass the exact text as oldStr.`,
-            },
-          ],
-          isError: true,
-        };
-    }
-  }),
-);
-
-server.registerTool(
-  "create_doc",
-  {
-    title: "Create document",
-    description: "Create a new document with the given id and content",
-    inputSchema: {
-      doc_id: z.string().describe("Id of the new document, e.g. todo.md"),
-      content: z.string().describe("Initial content of the document"),
-    },
-    // Writes, but never overwrites (INSERT ... ON CONFLICT DO NOTHING): not destructive,
-    // and a repeated call only returns "already exists".
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: false,
-      idempotentHint: true,
-      openWorldHint: false,
-    },
-  },
-  audited("create_doc", async ({ doc_id, content }) => {
-    const isCreated = await createDocument(doc_id, content);
-
-    if (!isCreated) {
-      return {
-        content: [{ type: "text", text: `Document ${doc_id} already exists` }],
-        isError: true,
-      };
-    }
-
-    const note = await reindexAfterWrite(doc_id);
-    return { content: [{ type: "text", text: `Created ${doc_id}${note}` }] };
-  }),
-);
-
-server.registerResource(
-  "doc-list",
-  "docs://documents",
-  { title: "All documents", description: "List of document ids", mimeType: "application/json" },
-  async (uri) => {
-    const ids = await listDocumentIds();
-
-    return {
-      contents: [{ uri: uri.href, mimeType: "application/json", text: JSON.stringify(ids) }],
-    };
-  },
-);
-
-server.registerResource(
-  "doc",
-  new ResourceTemplate("docs://documents/{doc_id}", { list: undefined }),
-  { title: "Document", description: "Contents of a single document", mimeType: "text/plain" },
-  async (uri, { doc_id }) => {
-    const content = await getDocument(String(doc_id));
-
-    return { contents: [{ uri: uri.href, mimeType: "text/plain", text: content ?? "Not found" }] };
-  },
-);
-
-server.registerPrompt(
-  "format",
-  {
-    title: "Rewrite as Markdown",
-    description: "Rewrite a document in clean Markdown",
-    argsSchema: { doc_id: z.string() },
-  },
-  ({ doc_id }) => ({
-    messages: [
-      {
-        role: "user",
-        content: {
-          type: "text",
-          text: `Read document "${doc_id}" with the read_doc tool, rewrite it in clean Markdown, then save it with edit_doc.`,
-        },
-      },
-    ],
-  }),
-);
-
-server.registerPrompt(
-  "summarize",
-  {
-    title: "Summarize",
-    description: "Summarize a document ",
-    argsSchema: { doc_id: z.string() },
-  },
-  ({ doc_id }) => ({
-    messages: [
-      {
-        role: "user",
-        content: {
-          type: "text",
-          text: `Read the document "${doc_id}" using the read_doc_contents tool.
-                  Then write a concise summary:
-                  - 3 – 5 bullet points with the key information
-                  - one sentence with the main takeaway
-                  Do not modify the document. Respond only with the summary.`,
-        },
-      },
-    ],
-  }),
-);
+  // Stop accepting, let in-flight requests finish (the shutdown timeout bounds this).
+  return () =>
+    new Promise<void>((resolve) => {
+      httpServer.close(() => resolve());
+      httpServer.closeIdleConnections();
+    });
+}
 
 // Shutdown: stop taking requests, stop the embedding worker, close the DB pool, exit.
 // Registered before startup indexing, so Ctrl+C during a long first index is clean too.
-// A stdio server's normal end is the client closing stdin; the transport doesn't watch
-// for that, and the open pool would keep the process alive until the client kills it.
+let stopAccepting: () => Promise<void> = async () => {};
 const shutdown = createShutdown({
   steps: [
-    { name: "mcp server", run: () => server.close() },
+    { name: "transport", run: () => stopAccepting() },
     { name: "embedding worker", run: () => embeddingProvider.close() },
     { name: "db pool", run: () => pool.end() },
     { name: "logger", run: () => new Promise<void>((done) => logger.flush(() => done())) },
@@ -325,14 +188,22 @@ const shutdown = createShutdown({
 });
 process.once("SIGINT", () => void shutdown("SIGINT"));
 process.once("SIGTERM", () => void shutdown("SIGTERM"));
-process.stdin.once("end", () => void shutdown("stdin closed"));
+// A stdio server's normal end is the client closing stdin; the transport doesn't watch
+// for that, and the open pool would keep the process alive until the client kills it.
+// Not for HTTP: in a container stdin is closed from the start.
+if (config.transport === "stdio") {
+  process.stdin.once("end", () => void shutdown("stdin closed"));
+}
 
 try {
+  if (config.migrateOnStart) await runMigrations();
   await checkDb();
   // Index before accepting requests, so the first search sees every document.
   await indexAllDocuments();
-  await server.connect(new StdioServerTransport());
-  logger.info("docs-server running on stdio");
+  stopAccepting =
+    config.transport === "stdio"
+      ? await startStdio()
+      : await startHttp(config.host, config.port, config.apiKey);
   warmUpEmbeddingModel();
 } catch (err) {
   // A failure caused by shutting down mid-startup (pool closed under a query) is expected.
