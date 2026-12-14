@@ -1,0 +1,14 @@
+# Only what the Dockerfile copies matters; keep the build context small and secret-free.
+node_modules
+dist
+.git
+.github
+.env
+.env.*
+logs
+*.log
+coverage
+evals
+CLAUDE.md
+Dockerfile
+.dockerignore
