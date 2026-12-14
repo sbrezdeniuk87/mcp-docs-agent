@@ -22,7 +22,8 @@ eval suite that chose the chunking settings.
 starting at a sentence boundary) → local embeddings (`Xenova/all-MiniLM-L6-v2`, 384 dims, no API
 calls) → `chunks` table with an HNSW cosine index (and a generated `tsvector` with a GIN index for
 keyword search) → `search_docs` embeds the query and returns the nearest chunks.
-Re-indexing a document replaces its chunks in one transaction.
+Re-indexing a document replaces its chunks in one transaction, is safe to run concurrently, and
+is skipped when nothing changed (see [Robustness](#robustness)). Embedding runs in a worker thread.
 
 Search is configurable through `.env`, all measured in [`evals/README.md`](evals/README.md):
 
@@ -31,8 +32,9 @@ Search is configurable through `.env`, all measured in [`evals/README.md`](evals
 | `SEARCH_MODE` | `vector` | `vector`, `keyword` (Postgres full-text) or `hybrid` (both, Reciprocal Rank Fusion) |
 | `SEARCH_RERANK` | off | `1`: re-order the top 20 chunks with a local cross-encoder (`ms-marco-MiniLM-L-6-v2`, ~50× latency) |
 
-Existing database: `docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < db/06-chunks-full-text.sql`
-(the server refuses to start without the column).
+Existing database: apply `db/06-chunks-full-text.sql` and `db/07-documents-index-fingerprint.sql`, e.g.
+`docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < db/07-documents-index-fingerprint.sql`
+(the server refuses to start without the columns).
 
 ## Stack
 
@@ -49,7 +51,8 @@ npm run build
 npm run chat                # interactive Claude chat that uses the server's tools
 ```
 
-The first start downloads the embedding model and indexes all documents.
+The first start downloads the embedding model and indexes all documents; later starts only
+re-index documents that changed.
 
 | Command | |
 |---|---|
@@ -57,6 +60,8 @@ The first start downloads the embedding model and indexes all documents.
 | `npm run inspect` | MCP Inspector in the browser |
 | `npm test` | Fast unit tests (fake embeddings, no DB) |
 | `npm run test:model` | Tests with the real embedding model |
+| `npm run test:db` | Integration tests against a real Postgres (separate `<db>_test` database, created automatically) |
+| `npm run bench:indexing -- --provider local\|worker` | Event-loop blocking during re-indexing |
 | `npm run lint` / `npm run lint:fix` | Lint with oxlint |
 | `npm run format` / `npm run format:check` | Format / check formatting with Prettier |
 | `npm run typecheck` | `tsc` without emitting, including tests |
@@ -168,6 +173,73 @@ them):
 docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < db/05-audit-log-trace-ids.sql
 ```
 
+## Robustness
+
+**Concurrent re-indexing.** Embedding is slow and runs outside any transaction, so two re-indexes
+of one document can overlap (two quick edits, or an edit during startup indexing). Both failure
+modes were reproduced with integration tests against the old code before fixing:
+
+- *lost update*: a re-index that read the old content but finished last overwrote the chunks of
+  the newer content, so search served text that was no longer in the document;
+- *conflict*: two `DELETE` + `INSERT` transactions collided on `UNIQUE (document_id, chunk_index)`
+  (`duplicate key value violates unique constraint`).
+
+`replaceChunks` now locks the document row (`SELECT ... FOR UPDATE`), checks the content is still
+the one that was embedded, and only then swaps the chunks; otherwise it writes nothing and reports
+`superseded` (the newer re-index owns the document). Embedding stays *outside* the lock (optimistic
+check at write time), so the lock is held only for one `DELETE` + one batched `INSERT`
+(`unnest`, instead of one round trip per chunk). The alternative, locking first and embedding
+inside the transaction, would block edits of the document for the whole model run.
+
+**Incremental indexing.** `documents.index_fingerprint` = sha256 of the content *and* the index
+config (embedding model, dimensions, chunk options), written in the same transaction as the chunks.
+On startup, documents with a matching fingerprint are skipped. Hashing the config too means changing
+the model or chunk size re-indexes everything automatically (also after a retrieval eval that
+re-indexed with other `--max-chars`).
+
+**Embedding in a worker thread.** `WorkerEmbeddingProvider` runs the model in `worker_threads`;
+the main thread only posts texts and gets vectors back. A crashed worker rejects the calls in flight
+and is restarted on the next call; an idle worker doesn't keep the process alive. `npm run
+bench:indexing` re-indexes all 11 documents (44 chunks) while measuring event-loop delay and the
+latency of a DB query due every 20 ms (stand-in for a request arriving during indexing):
+
+| per full re-index | in-thread (before) | worker (after) |
+|---|---|---|
+| Duration | ~1.0–1.1 s | ~1.0–1.1 s (unchanged) |
+| Longest event-loop block | 150–210 ms | 25–31 ms |
+| Worst query latency | 140–200 ms | 20–30 ms |
+| Model load: longest block | ~335 ms | ~30 ms |
+
+The remaining ~25 ms is the main thread's own work plus Windows timer granularity (~15 ms).
+Indexing is not faster: the gain is responsiveness, not throughput. The opt-in cross-encoder
+re-ranker still runs on the main thread.
+
+**Graceful shutdown.** On `SIGINT`, `SIGTERM` or stdin closing (the normal end of a stdio server:
+the client closes the pipe), the server closes the MCP server, terminates the worker, ends the DB
+pool and flushes logs, in that order; guarded against double calls, failing steps are logged and
+the rest still run, and a 5 s timeout forces `exit(1)`. Before, the open pool kept the process
+alive after stdin closed, and the SDK client killed it after its 2 s grace period. Startup errors
+are logged as `fatal` and exit with code 1.
+
+| measured with our MCP client, 3 runs | `main` | this branch |
+|---|---|---|
+| Startup (spawn → connected), unchanged documents | ~2.0 s | ~0.8 s |
+| `client.close()` | ~2.08 s | ~65 ms |
+| First search 1 s after connect | ~20 ms | ~25 ms |
+| First search immediately after connect | ~20 ms | ~0.7 s |
+
+The last row is the trade-off of skipping unchanged documents: the model is no longer loaded by
+startup indexing. It is warmed up in the background right after connecting (in the worker, so it
+blocks nothing), and a search that arrives earlier waits for that load. Time to the first answer
+is still shorter than before (0.8 + 0.7 s vs 2.0 s). Retrieval is unchanged: MRR 0.925 (36 q).
+
+**Integration tests.** `npm run test:db` runs repository, indexer and concurrency tests against a
+real Postgres + pgvector, on a separate database (`TEST_DATABASE_URL`, default `DATABASE_URL` with
+`_test` appended; refusing the dev database itself). Setup creates it and applies the schema scripts
+(no seeds). In CI the same tests run in a second job with a `pgvector/pgvector:pg17` service
+container. Race tests are deterministic: a gated fake embedding provider pauses one re-index between
+reading the content and writing the chunks.
+
 ## Connect to Claude Code / Claude Desktop
 
 The server reads `DATABASE_URL` from the environment (or from `.env` in the working directory,
@@ -271,9 +343,14 @@ src/chunks.ts         chunks repository: replaceChunks, searchChunks (SQL)
 src/chunker.ts        text chunking with overlap
 src/embeddings.ts     EmbeddingProvider interface
 src/local-embedding-provider.ts   transformers.js implementation
-src/indexer.ts, src/searcher.ts   indexing and search, dependencies injected
+src/worker-embedding-provider.ts, src/embedding-worker.ts   the same model in a worker thread
+src/indexer.ts, src/searcher.ts   indexing (fingerprint, skip unchanged) and search, dependencies injected
+src/index-config.ts   the server's chunk options
+src/shutdown.ts       ordered, guarded shutdown with a timeout
+src/bench/            indexing benchmark (event-loop delay)
 src/evals/            eval runners, metrics, code graders, LLM judge
 src/test/             vitest tests, fake embedding provider, smoke client
+src/test/db/          integration tests against a real Postgres (npm run test:db)
 db/                   schema and seed SQL (run on a fresh Docker volume)
 evals/                eval datasets and results write-up
 ```

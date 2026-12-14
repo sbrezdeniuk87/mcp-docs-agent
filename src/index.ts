@@ -3,11 +3,13 @@ import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mc
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 
-import { checkDb } from "./db.js";
+import { checkDb, pool } from "./db.js";
 import { getDocument, listDocumentIds, createDocument, updateDocument } from "./documents.js";
 import type { ChunkMatch } from "./chunks.js";
 import { createIndexer } from "./indexer.js";
-import { LocalEmbeddingProvider } from "./local-embedding-provider.js";
+import { SERVER_CHUNK_OPTIONS } from "./index-config.js";
+import { WorkerEmbeddingProvider } from "./worker-embedding-provider.js";
+import { createShutdown } from "./shutdown.js";
 import { createSearcher, isSearchMode, SEARCH_MODES } from "./searcher.js";
 import { LocalCrossEncoderReranker } from "./local-reranker.js";
 import { insertAuditEntry } from "./audit-log.js";
@@ -15,18 +17,12 @@ import { createToolAuditor } from "./tool-audit.js";
 import { logger } from "./logger.js";
 
 // Composition root: the only place that knows which embedding model is used.
-// all-MiniLM-L6-v2 truncates input at 256 tokens (~1000 chars of English),
-// so chunks stay well below that.
-// Chunk size chosen by retrieval evals (evals/README.md): 400/50 gave the best
-// MRR, and still does on the held-out test split. Overlap starts at a sentence
-// boundary: chunks the LLM reads don't begin mid-word, retrieval is not worse.
-// One provider instance for both: the model loads once, and queries are
-// embedded by the same model as the documents.
-const embeddingProvider = new LocalEmbeddingProvider();
-const indexer = createIndexer({
-  provider: embeddingProvider,
-  chunkOptions: { maxChars: 400, overlap: 50, overlapBoundary: "sentence" },
-});
+// One provider instance for indexing and search: the model loads once, and queries
+// are embedded by the same model as the documents. It runs in a worker thread, so
+// embedding (startup indexing, re-index after a write) doesn't block the event loop:
+// measured in README ("Robustness").
+const embeddingProvider = new WorkerEmbeddingProvider();
+const indexer = createIndexer({ provider: embeddingProvider, chunkOptions: SERVER_CHUNK_OPTIONS });
 
 // Plain vector search by default: hybrid (keyword + vector, RRF) and the cross-encoder
 // re-ranker were measured and are not better on this corpus (evals/README.md,
@@ -70,18 +66,47 @@ async function reindexAfterWrite(docId: string): Promise<string> {
   }
 }
 
+/**
+ * Incremental: documents whose content and index config match the stored fingerprint
+ * are skipped, so a restart doesn't re-embed the whole corpus.
+ */
 async function indexAllDocuments(): Promise<void> {
   const ids = await listDocumentIds();
   const started = performance.now();
+  const counts = { indexed: 0, unchanged: 0, superseded: 0 };
   let chunks = 0;
   for (const id of ids) {
-    const count = await indexer.indexDocument(id);
-    chunks += count;
-    logger.debug({ docId: id, chunks: count }, "document indexed");
+    const result = await indexer.indexDocument(id);
+    counts[result.status]++;
+    chunks += result.chunks;
+    logger.debug({ docId: id, ...result }, "document indexed");
   }
   logger.info(
-    { documents: ids.length, chunks, durationMs: Math.round(performance.now() - started) },
+    {
+      documents: ids.length,
+      ...counts,
+      chunks,
+      durationMs: Math.round(performance.now() - started),
+    },
     "startup indexing done",
+  );
+}
+
+/**
+ * With incremental indexing an unchanged corpus needs no embedding at startup, so the
+ * model would load on the first search (~0.7 s). Load it in the background right after
+ * connecting instead: it runs in the worker, so requests aren't blocked meanwhile, and
+ * a search that arrives first just waits for the same load.
+ */
+function warmUpEmbeddingModel(): void {
+  const started = performance.now();
+  embeddingProvider.embed("warm up").then(
+    () =>
+      logger.info({ durationMs: Math.round(performance.now() - started) }, "embedding model ready"),
+    (err: unknown) => {
+      // The next embedding call retries the load; only worth a warning.
+      if (!shutdown.started) logger.warn({ err }, "embedding model warm-up failed");
+    },
   );
 }
 
@@ -285,10 +310,34 @@ server.registerPrompt(
   }),
 );
 
-const transport = new StdioServerTransport();
-await checkDb();
-// Index before accepting requests, so the first search sees every document.
-await indexAllDocuments();
-await server.connect(transport);
-// await pool.end();
-logger.info("docs-server running on stdio");
+// Shutdown: stop taking requests, stop the embedding worker, close the DB pool, exit.
+// Registered before startup indexing, so Ctrl+C during a long first index is clean too.
+// A stdio server's normal end is the client closing stdin; the transport doesn't watch
+// for that, and the open pool would keep the process alive until the client kills it.
+const shutdown = createShutdown({
+  steps: [
+    { name: "mcp server", run: () => server.close() },
+    { name: "embedding worker", run: () => embeddingProvider.close() },
+    { name: "db pool", run: () => pool.end() },
+    { name: "logger", run: () => new Promise<void>((done) => logger.flush(() => done())) },
+  ],
+  log: logger,
+});
+process.once("SIGINT", () => void shutdown("SIGINT"));
+process.once("SIGTERM", () => void shutdown("SIGTERM"));
+process.stdin.once("end", () => void shutdown("stdin closed"));
+
+try {
+  await checkDb();
+  // Index before accepting requests, so the first search sees every document.
+  await indexAllDocuments();
+  await server.connect(new StdioServerTransport());
+  logger.info("docs-server running on stdio");
+  warmUpEmbeddingModel();
+} catch (err) {
+  // A failure caused by shutting down mid-startup (pool closed under a query) is expected.
+  if (!shutdown.started) {
+    logger.fatal({ err }, "startup failed");
+    await shutdown("startup failed", 1);
+  }
+}
