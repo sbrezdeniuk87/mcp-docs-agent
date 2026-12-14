@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { indexFingerprint, type IndexConfig } from "../indexer.js";
+import { indexFingerprint, type IndexConfig } from "../index-fingerprint.js";
 
 const config: IndexConfig = {
   modelId: "model-a",
