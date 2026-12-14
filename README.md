@@ -240,6 +240,56 @@ real Postgres + pgvector, on a separate database (`TEST_DATABASE_URL`, default `
 container. Race tests are deterministic: a gated fake embedding provider pauses one re-index between
 reading the content and writing the chunks.
 
+## Deployment: HTTP transport and Docker
+
+The server speaks stdio (default: a local client spawns it) or **Streamable HTTP**
+(`MCP_TRANSPORT=http` or `--http`), one code path for both: `createDocsServer()` builds the MCP
+surface over shared services (model worker, DB pool, indexer) created once per process.
+
+**HTTP design choices**
+
+- **Stateless:** every `POST /mcp` gets a fresh `McpServer` + transport; nothing is kept between
+  requests, so any instance behind a load balancer can serve any request (no sticky sessions, no
+  session store). Cost: no server-to-client stream (`GET`/`DELETE /mcp` are 405) and no MCP session
+  id: audit rows of one process share its fallback session id; trace ids still link a call to its
+  agent run.
+- **JSON responses, not SSE:** our tools don't stream progress, and plain JSON survives proxies that
+  buffer streams.
+- **Auth:** `Authorization: Bearer <MCP_API_KEY>`, compared in constant time; checked *before* the
+  body is read. Fail closed: HTTP mode refuses to start without a key of at least 32 characters.
+  A shared static key is the minimum: no per-user identity, no rotation without a restart (OAuth,
+  as the MCP spec describes for remote servers, is the production step).
+- **Limits and timeouts:** 1 MiB body limit (413), `keepAliveTimeout` 65 s (longer than a load
+  balancer's 60 s idle timeout, otherwise Node closes connections the balancer reuses → 502s).
+- `GET /healthz` (no auth): 200 when the DB answers, 503 otherwise or while shutting down.
+
+**Docker image** (`Dockerfile`, multi-stage): build stage compiles TypeScript; prod-deps stage
+installs production dependencies only, drops onnxruntime's macOS/Windows binaries (~220 MB) and
+downloads the embedding model *into the image* (no ~90 MB download per cold start, no outbound
+access to Hugging Face needed); runtime stage runs as the unprivileged `node` user with read-only
+app files, a `HEALTHCHECK`, and `node` as PID 1 (the server handles SIGTERM itself).
+Debian slim, not Alpine: onnxruntime-node ships glibc binaries only.
+
+```bash
+echo "MCP_API_KEY=$(openssl rand -hex 32)" >> .env
+docker compose --profile app up -d --build      # Postgres + server on 127.0.0.1:3000
+curl localhost:3000/healthz
+MCP_SERVER_URL=http://localhost:3000/mcp npm run chat   # our chat against the container
+```
+
+Managed Postgres doesn't run Docker init scripts: `DB_MIGRATE=1` applies the idempotent
+`db/*.sql` at startup under a Postgres advisory lock (instances starting together don't race on
+`CREATE ... IF NOT EXISTS`), or once by hand: `npm run db:migrate -- --seed`.
+
+**CI** (`docker` job, after the tests): builds the image, runs `scripts/docker-smoke.sh` against a
+Postgres service container (empty DB + `DB_MIGRATE=1` → `/healthz` → 401 without key → MCP
+`initialize` + `tools/list` → `docker stop` must log a graceful shutdown), and on `main` pushes
+`ghcr.io/<owner>/<repo>:latest` and `:sha-…`.
+
+**Known limits:** the opt-in re-ranker model is not baked into the image (it would be downloaded
+at runtime into a read-only directory, so `SEARCH_RERANK=1` doesn't work in the container);
+no rate limiting; `onnxruntime-web` (~140 MB, a transformers.js dependency) stays in the image.
+
 ## Connect to Claude Code / Claude Desktop
 
 The server reads `DATABASE_URL` from the environment (or from `.env` in the working directory,
@@ -256,6 +306,29 @@ claude mcp add docs-server --env DATABASE_URL=postgres://... -- node /FULL/PATH/
       "command": "node",
       "args": ["/FULL/PATH/dist/index.js"],
       "env": { "DATABASE_URL": "postgres://..." }
+    }
+  }
+}
+```
+
+Over HTTP (the Docker container or a deployed server), Claude Code connects directly:
+
+```bash
+claude mcp add --transport http docs-server http://localhost:3000/mcp \
+  --header "Authorization: Bearer $MCP_API_KEY"
+```
+
+Claude Desktop's remote connectors expect OAuth, not a static key; the
+[`mcp-remote`](https://www.npmjs.com/package/mcp-remote) bridge runs locally over stdio and
+adds the header:
+
+```json
+{
+  "mcpServers": {
+    "docs-server": {
+      "command": "npx",
+      "args": ["mcp-remote", "http://localhost:3000/mcp", "--header", "Authorization: Bearer ${MCP_API_KEY}"],
+      "env": { "MCP_API_KEY": "..." }
     }
   }
 }
