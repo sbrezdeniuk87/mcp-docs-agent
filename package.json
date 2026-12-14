@@ -19,11 +19,13 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:model": "vitest run --config vitest.model.config.ts",
+    "test:db": "vitest run --config vitest.db.config.ts",
     "eval:retrieval": "tsx src/evals/retrieval-eval.ts",
     "eval:answers": "npm run build && tsx src/evals/answer-eval.ts",
     "eval:grade": "tsx src/evals/grade-answers.ts",
     "eval:judge-check": "tsx src/evals/judge-check.ts",
-    "eval:compare": "tsx src/evals/compare-retrieval.ts"
+    "eval:compare": "tsx src/evals/compare-retrieval.ts",
+    "bench:indexing": "tsx src/bench/indexing-bench.ts"
   },
   "license": "ISC",
   "dependencies": {

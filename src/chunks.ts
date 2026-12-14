@@ -1,11 +1,40 @@
 import { type Embedding } from "./embeddings.js";
 import { pool } from "./db.js";
 
-export async function replaceChunks(
-  documentId: string,
-  chunks: readonly string[],
-  embeddings: readonly Embedding[],
-): Promise<void> {
+export interface ReplaceChunksInput {
+  documentId: string;
+  /** The content the chunks were built from. */
+  sourceContent: string;
+  /** Stored on the document with the chunks (see indexFingerprint in indexer.ts). */
+  fingerprint: string;
+  chunks: readonly string[];
+  embeddings: readonly Embedding[];
+}
+
+/**
+ * "replaced": the document's chunks are now `chunks`.
+ * "superseded": nothing written, because the document changed (or was deleted) after
+ * `sourceContent` was read. A newer re-index is responsible for it.
+ */
+export type ReplaceChunksResult = "replaced" | "superseded";
+
+/**
+ * Replaces a document's chunks, but only if the document still has `sourceContent`.
+ *
+ * Embedding runs outside any transaction (it's slow), so two re-indexes of one document
+ * can overlap. Without a guard, the one that started with older content but finished last
+ * would overwrite the newer chunks (lost update), and two DELETE + INSERT transactions
+ * would collide on UNIQUE (document_id, chunk_index). So, in one transaction:
+ * lock the document row (FOR UPDATE: concurrent re-indexes and edits of it wait), check
+ * its content is still the one we embedded, then swap the chunks and the fingerprint.
+ */
+export async function replaceChunks({
+  documentId,
+  sourceContent,
+  fingerprint,
+  chunks,
+  embeddings,
+}: ReplaceChunksInput): Promise<ReplaceChunksResult> {
   if (chunks.length !== embeddings.length) {
     throw new Error(
       `replaceChunks: got ${chunks.length} chunks but ${embeddings.length} embeddings for "${documentId}"`,
@@ -15,16 +44,33 @@ export async function replaceChunks(
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    await client.query("DELETE FROM chunks WHERE document_id = $1", [documentId]);
 
-    for (let i = 0; i < chunks.length; i++) {
-      await client.query(
-        "INSERT INTO chunks (document_id, chunk_index, content, embedding) VALUES ($1, $2, $3, $4::vector)",
-        [documentId, i, chunks[i], JSON.stringify(embeddings[i])],
-      );
+    // Compared in SQL, so only a boolean comes back. No row = deleted meanwhile.
+    const current = await client.query<{ current: boolean }>(
+      "SELECT content = $2 AS current FROM documents WHERE id = $1 FOR UPDATE",
+      [documentId, sourceContent],
+    );
+    if (!current.rows[0]?.current) {
+      await client.query("ROLLBACK");
+      return "superseded";
     }
 
+    await client.query("DELETE FROM chunks WHERE document_id = $1", [documentId]);
+    // One INSERT for all chunks (not one round trip per chunk) keeps the row lock short.
+    // Vectors travel as text ('[0.1,...]') and are cast per element.
+    await client.query(
+      `INSERT INTO chunks (document_id, chunk_index, content, embedding)
+       SELECT $1, t.ord - 1, t.content, t.embedding::vector
+         FROM unnest($2::text[], $3::text[]) WITH ORDINALITY AS t(content, embedding, ord)`,
+      [documentId, chunks, embeddings.map((e) => JSON.stringify(e))],
+    );
+    await client.query("UPDATE documents SET index_fingerprint = $2 WHERE id = $1", [
+      documentId,
+      fingerprint,
+    ]);
+
     await client.query("COMMIT");
+    return "replaced";
   } catch (err) {
     await client.query("ROLLBACK");
     throw err;
