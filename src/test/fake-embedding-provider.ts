@@ -7,6 +7,8 @@ import type { Embedding, EmbeddingProvider } from "../embeddings.js";
  * It does NOT capture meaning: similar texts are not close to each other.
  */
 export class FakeEmbeddingProvider implements EmbeddingProvider {
+  readonly modelId = "fake-sha256";
+
   constructor(readonly dimensions: number = 384) {}
 
   async embed(text: string): Promise<Embedding> {

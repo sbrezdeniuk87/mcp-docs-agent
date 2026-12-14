@@ -9,6 +9,21 @@ export async function getDocument(id: string): Promise<string | null> {
   return result.rows[0]?.content ?? null;
 }
 
+export interface IndexState {
+  content: string;
+  /** Fingerprint of the content + config the current chunks were built from; null = never. */
+  indexFingerprint: string | null;
+}
+
+export async function getIndexState(id: string): Promise<IndexState | null> {
+  const result = await pool.query<IndexState>(
+    `SELECT content, index_fingerprint AS "indexFingerprint" FROM documents WHERE id = $1`,
+    [id],
+  );
+
+  return result.rows[0] ?? null;
+}
+
 export async function listDocumentIds(): Promise<string[]> {
   const result = await pool.query<{ id: string }>("SELECT id FROM documents ORDER BY id");
 

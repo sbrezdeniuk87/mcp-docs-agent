@@ -1,18 +1,18 @@
 import { env, LogLevel, pipeline, type FeatureExtractionPipeline } from "@huggingface/transformers";
-import type { Embedding, EmbeddingProvider } from "./embeddings.js";
+import { DEFAULT_EMBEDDING_MODEL, type Embedding, type EmbeddingProvider } from "./embeddings.js";
 
 // The library prints info/debug messages with console.log (stdout), which
 // would corrupt the MCP stdio protocol. Keep only errors (console.error).
 env.logLevel = LogLevel.ERROR;
 
-export const DEFAULT_EMBEDDING_MODEL = "Xenova/all-MiniLM-L6-v2";
+export { DEFAULT_EMBEDDING_MODEL };
 
 /** Runs a sentence-transformers model locally via transformers.js (ONNX). */
 export class LocalEmbeddingProvider implements EmbeddingProvider {
   private extractorPromise?: Promise<FeatureExtractionPipeline>;
 
   constructor(
-    private readonly model: string = DEFAULT_EMBEDDING_MODEL,
+    readonly modelId: string = DEFAULT_EMBEDDING_MODEL,
     readonly dimensions: number = 384,
   ) {}
 
@@ -34,7 +34,7 @@ export class LocalEmbeddingProvider implements EmbeddingProvider {
     const actual = vectors[0].length;
     if (actual !== this.dimensions) {
       throw new Error(
-        `Model "${this.model}" returned ${actual}-dim vectors, expected ${this.dimensions}`,
+        `Model "${this.modelId}" returned ${actual}-dim vectors, expected ${this.dimensions}`,
       );
     }
     return vectors;
@@ -47,7 +47,7 @@ export class LocalEmbeddingProvider implements EmbeddingProvider {
    */
   private getExtractor(): Promise<FeatureExtractionPipeline> {
     this.extractorPromise ??= (
-      pipeline("feature-extraction", this.model) as Promise<FeatureExtractionPipeline>
+      pipeline("feature-extraction", this.modelId) as Promise<FeatureExtractionPipeline>
     ).catch((err: unknown) => {
       this.extractorPromise = undefined;
       throw err;
